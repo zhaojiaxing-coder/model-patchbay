@@ -19,7 +19,7 @@ from .ledger import (
 from .money import as_float, to_micros
 from .pricing import cost_micros, estimate_prompt_tokens, max_cost_micros, price_for
 from .providers import FakeProvider, OpenAICompatibleProvider, Provider, ProviderError
-from .router import build_catalog, route
+from .router import build_catalog, force_route, route
 from .schemas import (
     BalanceResponse,
     ChatMessage,
@@ -55,6 +55,8 @@ def build_providers() -> dict[str, Provider]:
 def create_app(
     ledger: Ledger | None = None,
     providers: dict[str, Provider] | None = None,
+    *,
+    eval_mode: bool = False,
 ) -> FastAPI:
     ledger = ledger or Ledger(settings.database_url)
     providers = providers or build_providers()
@@ -84,6 +86,7 @@ def create_app(
     app.state.ledger = ledger
     app.state.providers = providers
     app.state.catalog = catalog
+    app.state.eval_mode = eval_mode
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -112,6 +115,9 @@ def create_app(
             request.metadata.get("prompt_version", settings.default_prompt_version)
         )
         idempotency_key = _optional_str(request.metadata.get("idempotency_key"))
+        force_tier = _optional_str(request.metadata.get("force_tier"))
+        if not app.state.eval_mode or force_tier not in ("cheap", "strong"):
+            force_tier = None
 
         try:
             max_output_tokens = int(request.metadata.get("max_output_tokens", 512))
@@ -143,6 +149,7 @@ def create_app(
                 prompt_version=prompt_version,
                 max_output_tokens=max_output_tokens,
                 currency=settings.currency,
+                force_tier=force_tier,
             )
             try:
                 await chat.prepare()
@@ -190,7 +197,11 @@ def create_app(
             await fail_idempotency()
             raise HTTPException(status_code=404, detail=f"budget scope not found: {scope}")
 
-        chosen = route(task, app.state.catalog)
+        chosen = (
+            force_route(task, force_tier, app.state.catalog)
+            if force_tier is not None
+            else route(task, app.state.catalog)
+        )
         provider = app.state.providers[chosen.provider]
         price = price_for(chosen.provider, chosen.model)
         prompt_tokens_estimate = estimate_prompt_tokens(request.messages)
