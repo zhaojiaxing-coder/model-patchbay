@@ -1,0 +1,112 @@
+# Model Patchbay Business Service
+
+Java Spring Boot business service: sessions, intent, FAQ, ticket state machine,
+low-confidence policy, handoff. It calls the Python gateway over HTTP; it never
+calls an LLM provider directly.
+
+## Boundary
+
+- **Java owns**: session/message, intent, FAQ retrieval, ticket state machine,
+  low-confidence policy, handoff.
+- **Python owns**: model routing, streaming/failover, cost ledger, Trace,
+  evaluation, prompt versions.
+- **Never**: call a Provider from Java; use LangChain4j `ChatLanguageModel` /
+  `ChatMemory` / tool orchestration.
+
+LangChain4j is intentionally not on the classpath. If FAQ retrieval later needs
+Java-side embedding/vector search, it will be added only behind the `faq` module.
+
+## Stack
+
+- Java 21
+- Spring Boot 4.2.0
+- MyBatis-Plus 3.5.19
+- **PostgreSQL 16** for business tables
+- Flyway 12 for versioned migrations
+- springdoc-openapi 3.2.1
+- Actuator + Micrometer Prometheus
+
+The Python gateway ledger lives in PostgreSQL database `model_patchbay`; the
+business service uses the same PostgreSQL instance but a separate database
+`model_patchbay_business`. One database engine, two bounded contexts.
+
+## Local setup
+
+```bash
+/opt/homebrew/opt/postgresql@16/bin/createdb \
+  -h 127.0.0.1 -p 55432 -U zhao model_patchbay_business
+
+cd services/business
+mvn -q test
+mvn spring-boot:run
+```
+
+Flyway applies `V1__init.sql` and `V2__turn_claim_token.sql` on startup.
+
+Environment variables:
+
+```bash
+export DB_URL='jdbc:postgresql://127.0.0.1:55432/model_patchbay_business'
+export DB_USERNAME=zhao
+export DB_PASSWORD=
+export GATEWAY_BASE_URL=http://127.0.0.1:8000
+```
+
+Timestamps are written as UTC with `Time.now()` and stored in `TIMESTAMP`
+columns. Keep the API and database in UTC; convert at the presentation boundary.
+
+## Endpoints
+
+- `POST /api/sessions` — create session
+- `POST /api/sessions/{id}/messages` — send a turn (`turnId`, `content`, optional `idempotencyKey`)
+- `GET /api/sessions/{id}` — session, messages, ticket summary, handoff state
+- `POST /api/tickets/{id}/confirm` — confirm a DRAFT ticket
+- `POST /api/tickets/{id}/cancel` — cancel a DRAFT ticket
+- `GET /api/tickets/{id}` — ticket detail
+- `POST /api/sessions/{id}/handoff` — request human handoff
+- `GET /api/health`, `GET /actuator/health`, `GET /actuator/prometheus`
+- `GET /swagger-ui.html`, `GET /v3/api-docs`
+
+## Data model
+
+- `sessions` — status, current turn, risk streak, optimistic `version`
+- `turns` — `(session_id, turn_id)` primary key, idempotency key, request hash,
+  `PROCESSING / COMPLETED / FAILED`, stored response for replay
+- `messages` — unique `(session_id, turn_id, role)`, FK to `turns`
+- `tickets` — DRAFT / CONFIRMED / CANCELLED, operation + idempotency key,
+  request hash, order/issue columns, JSON fields
+- `ticket_events` — append-only, from/to status, source turn, actor
+- `handoffs` / `handoff_events` — one active handoff per session, append-only events
+
+## Flow
+
+1. `POST /api/sessions/{id}/messages` claims a turn with a session row lock and
+   `turns` unique key. Duplicate turns replay the stored response; concurrent
+   in-progress turns get `409 TURN_IN_PROGRESS`.
+2. The business rule chooses ANSWER / CLARIFY / DRAFT_TICKET / HANDOFF / REFUSE.
+3. FAQ answers call the Python gateway; ticket and handoff paths are decided by
+   Java rules and persisted transactionally.
+4. Ticket creation writes the draft + CREATED event; confirm/cancel uses a
+   conditional `WHERE status='DRAFT'` update, so only one transition wins.
+5. Gateway HTTP calls happen outside the database transaction; failures mark the
+   turn FAILED so a retry can proceed.
+
+## Tests
+
+```bash
+mvn -q test
+```
+
+Current coverage: health endpoint, intent policy, ticket extraction, session
+service decisions/replay. PostgreSQL/Flyway and real HTTP flows are verified by
+the local smoke script; concurrent turn and ticket races are checked manually
+with barrier clients.
+
+## Not in M4
+
+- SSE consumption (M5)
+- Frontend (M5)
+- Full agent workbench, queues, SLA, RBAC
+- LangChain4j/pgvector FAQ retrieval (only if simple FAQ retrieval proves
+  insufficient)
+- Long-session keyset pagination and archival (M5/M6)
