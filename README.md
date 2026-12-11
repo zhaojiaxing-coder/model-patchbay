@@ -42,6 +42,7 @@ Provider A（便宜） / Provider B（强）
 - [架构设计](docs/01-architecture.md)
 - [评测方案](docs/02-evaluation.md)
 - [开源选型与集成](docs/03-open-source.md)
+- [面试讲述与简历表达](docs/04-interview.md)
 
 ## 非目标
 
