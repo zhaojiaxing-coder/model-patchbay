@@ -1,6 +1,16 @@
-# 架构设计 v0.1
+# Model Patchbay 架构设计 v1.0
 
-> 状态：草案。与 `docs/00-requirements.md` 配套；实现前先评审。
+> 状态：v1.0。与 `docs/00-requirements.md` 配套；已合并 2026-12-11 的三份技术评审。
+> 框架/库版本不作为约束；以接口、边界、验收断言为准。
+
+## 0. 评审后关键变更
+
+- 状态机简化：MVP 每个区域 3–5 个状态，完整状态图后置。
+- 流式语义前置：明确 SSE 提交点、终帧、取消与结算的单一终态。
+- 成本账本前置：每次出站前划拨费用上界，按 `attempt_id` 幂等结算。
+- Trace 串联 `turn_id → request_id → attempt_id → provider_request_id`。
+- 路由区分调用前信号与调用后信号；流式提交后只能在下一轮升级。
+- 里程碑改为 M1 网关 → M2 流式 → M3 评测 → M4 业务 → M5 前端。
 
 ## 1. 系统上下文
 
@@ -111,15 +121,17 @@ Provider A（便宜） / Provider B（强）
 
 不要用单一扁平枚举。采用五个正交区域 + 决策表。
 
-### 4.1 正交区域
+### 4.1 正交区域（MVP 最小集）
 
-| 区域 | 状态 |
-|---|---|
-| Session | ACTIVE / WAITING_USER / WAITING_CONFIRM / WAITING_HUMAN / HUMAN_ACTIVE / CLOSED / REOPENED |
-| Turn | ANSWER / CLARIFY / CONFIRM / ESCALATE_MODEL / CREATE_TICKET_DRAFT / HANDOFF / REFUSE / RETRY / WAIT / END |
-| Ticket | NONE / DRAFT / PENDING_USER_CONFIRM / PENDING_HUMAN_REVIEW / SUBMITTED / IN_PROGRESS / RESOLVED / CLOSED / CANCELLED / REOPENED |
-| Handoff | NONE / REQUESTED / QUEUED / ASSIGNED / CONNECTED / ENDED / CANCELLED / TIMEOUT |
-| Stream | CONNECTING / FIRST_TOKEN / STREAMING / COMPLETED / FAILED / CANCELLED / TIMEOUT |
+| 区域 | MVP 状态 | 说明 |
+|---|---|---|
+| Session | ACTIVE / WAITING_USER / WAITING_HUMAN / CLOSED | 会话阶段 |
+| Turn | ANSWER / CLARIFY / ESCALATE / TICKET_DRAFT / HANDOFF / REFUSE | 单轮决策 |
+| Ticket | NONE / DRAFT / CONFIRMED / CLOSED | 工单生命周期 |
+| Handoff | NONE / REQUESTED / CONNECTED / ENDED | 转人工生命周期 |
+| Stream | CONNECTING / STREAMING / COMPLETED / FAILED / CANCELLED | 网关流式请求 |
+
+> 完整状态（QUEUED、ASSIGNED、REOPENED、TIMEOUT 等）在后续迭代补；MVP 不做无人消费的状态。
 
 ### 4.2 单轮决策表
 
@@ -209,19 +221,28 @@ prompt_versions(id, name, version, content, status, created_at)
 - 升级：低置信度/校验失败 -> 强模型
 - 回退链：主模型 -> 备用 Provider -> 明确失败
 
-### 7.3 流式语义
+### 7.3 流式语义（提交点）
 
-- `CONNECTING` -> `FIRST_TOKEN`：失败可回退一次；
-- `FIRST_TOKEN` 之后失败：`FAILED`，标记 `incomplete=true`，不拼接；
-- 客户端断开：`CANCELLED`，取消上游，结算已完成部分。
+- 在发送首个**文本或工具增量**前锁定本次尝试；此前且总时限内允许一次回退；
+- 锁定后进入 `STREAMING`，再失败一律 `FAILED`，标记 `incomplete=true`，不拼接第二个模型；
+- 正常结束发送终帧（`event: done` + `finish_reason`）；**缺少成功终帧视为断流**；
+- 客户端断开：`CANCELLED`，逐跳取消上游、限时关闭连接，流终态只提交一次；
+- 迟到 usage 不回改终态，进入账本对账。
 
 ### 7.4 成本账本
 
-- 请求开始：预留 `budget_limit`；
-- 每次尝试：记录 usage，结算实际成本；
-- 未知 usage：标记 `unknown`，进入对账任务；
-- 并发争用：原子条件更新，不足则拒绝或降级；
-- 崩溃恢复：幂等键 + 状态机，避免重复扣费。
+- 每次**出站前**事务划拨该次调用费用上界；重试/回退也必须逐次准入，不能击穿请求硬预算；
+- 先持久化尝试与占额，再发请求；结算/释放与尝试状态同事务；
+- 按 `attempt_id` 幂等：重复导入 usage 只扣一次；
+- 未知 usage：继续占额并标记 `unknown`，后续凭供应商记录补结；
+- 崩溃恢复：重启后按未结算尝试恢复，结果不明则挂账，不重复扣费；
+- 并发争用：原子条件更新；余额不足则拒绝或降级，并记录原因。
+
+### 7.5 Trace 与账单闭合
+
+必须串联：`turn_id → request_id → attempt_id → provider_request_id`。  
+每次尝试记录：模型/版本、Prompt 版本、usage 来源（provider/估算/未知）、价格版本、提交时间、终止原因（done/failed/cancelled/incomplete）。  
+验收：一次回退的两次调用都能定位，已知费用可重算，未知占额可解释。
 
 ## 8. 评测架构
 
@@ -249,7 +270,7 @@ CI 门禁 / 人工复核
 | 对话范围/流程 | NVIDIA NeMo Guardrails | 客服范围、高风险流程 | 不能替代权限与数据库校验 |
 | 输出契约 | Guardrails AI | JSON/schema 校验 | 不单独承担注入检测 |
 | 红队/回归 | Promptfoo、Garak | CI 安全测试 | 不是运行时拦截 |
-| 配额/限流 | 待 G 调研 | 多租户配额、限流 | 个人项目可后置 |
+| 配额/限流 | 本期不接入 | 多租户配额、限流 | 后续优先复用 LiteLLM/APISIX |
 
 ## 10. 风险
 
@@ -268,4 +289,17 @@ CI 门禁 / 人工复核
 - **ADR-002**：不做纯网关，绑定智能客服业务；业务只是 workload，差异化在网关。
 - **ADR-003**：MVP 差异化 A+B+C，D 支撑；E/F/G 后置。
 - **ADR-004**：工单规则 B：普通对话不建单；明确业务办理建单；低置信度/无法解决建草稿工单。
-- **ADR-005**：状态用正交区域 + 决策表，不用单一扁平枚举。
+- **ADR-005**：状态用正交区域 + 决策表；MVP 每区 3–5 态，不做无人消费的状态。
+- **ADR-006**：Java 业务服务默认 Spring Boot + HTTP，不默认引入 AI 框架；FAQ 需要 Java 侧 RAG 时再引入 LangChain4j；Spring AI Alibaba 仅在阿里云/DashScope 场景考虑。
+- **ADR-007**：tool calling 只做跨 Provider 归一化，不执行工具、不做沙箱。
+
+## 12. 与现成网关的差异
+
+| 方案 | 已覆盖 | 我们的差异 |
+|---|---|---|
+| LiteLLM | 统一接口、多 Provider、fallback、budget、semantic cache | 路由由评测集和门禁驱动；流式首 token/断流/取消语义可断言；成本账本按 attempt 对账 |
+| APISIX / Envoy AI Gateway | 边缘限流、鉴权、可观测、部分模型路由 | 不做边缘网关，做应用侧 LLM 控制面；评测与 Prompt 门禁是核心 |
+| 自研最小网关 | — | 只保留 2 家 Provider，把深度放在路由评测、流式失败和对账 |
+
+面试时必须能回答：“为什么不用 LiteLLM？”  
+答案：**LiteLLM 解决的是统一接入和通用路由；本项目解决的是特定客服任务上的质量-成本决策，以及可验证的流式失败与计费语义。** 用 LiteLLM 做基线对比，而不是假装它不存在。
