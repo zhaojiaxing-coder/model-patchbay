@@ -15,7 +15,7 @@ from .ledger import Ledger, LedgerError
 from .money import as_float
 from .pricing import Price, cost_micros, estimate_prompt_tokens, max_cost_micros, price_for
 from .providers import Provider, ProviderError, StreamEvent
-from .router import Route, fallback_route, route
+from .router import Route, fallback_route, force_route, route
 from .schemas import ChatRequest
 
 
@@ -53,6 +53,7 @@ class StreamingChat:
         prompt_version: str,
         max_output_tokens: int,
         currency: str,
+        force_tier: str | None = None,
     ) -> None:
         self.ledger = ledger
         self.providers = providers
@@ -63,6 +64,7 @@ class StreamingChat:
         self.prompt_version = prompt_version
         self.max_output_tokens = max_output_tokens
         self.currency = currency
+        self.force_tier = force_tier if force_tier in ("cheap", "strong") else None
 
         self.request_id = f"req_{uuid4().hex}"
         self.state = "PRE_CONTENT"
@@ -82,7 +84,12 @@ class StreamingChat:
         self.started = time.perf_counter()
 
     async def prepare(self) -> None:
-        self.primary = self._plan(route(self.task, self.catalog), attempt_no=1)
+        primary_route = (
+            force_route(self.task, self.force_tier, self.catalog)
+            if self.force_tier is not None
+            else route(self.task, self.catalog)
+        )
+        self.primary = self._plan(primary_route, attempt_no=1)
         self.current = self.primary
         self.route_reason = self.primary.route.reason
         await self._reserve(self.primary)

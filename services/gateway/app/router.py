@@ -56,3 +56,15 @@ def fallback_route(task: str, catalog: dict[str, ModelConfig]) -> Route:
         model=config.model,
         reason=f"fallback({task}) -> tier={other}",
     )
+
+
+def force_route(task: str, tier: str, catalog: dict[str, ModelConfig]) -> Route:
+    """Eval-only override: force a tier without changing production routing."""
+    if tier not in catalog:
+        raise ValueError(f"unknown tier: {tier}")
+    config = catalog[tier]
+    return Route(
+        provider=tier,
+        model=config.model,
+        reason=f"eval_force_tier={tier} task={task}",
+    )

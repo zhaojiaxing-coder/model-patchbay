@@ -31,7 +31,7 @@ Provider A（便宜） / Provider B（强）
 
 ## 核心差异化
 
-- **A. 评测驱动路由**：用 80 段脚本化客服对话，对比全便宜、全强、规则路由，输出成本-质量帕累托。
+- **A. 评测驱动路由**：用真实+主流客服场景的分层对话集（初始估计约 80 段，按覆盖与统计功效定），对比全便宜、全强、规则路由，输出成本-质量帕累托。
 - **B. 流式故障语义**：首 token 前可回退；半途断流显式标记不完整；客户端取消传导到上游。
 - **C. 调用成本对账**：预算预留、结算、异常用量、按请求归因。
 - **D. Prompt 版本 + 评测门禁**：Prompt 变更必须过评测，支撑 A 的闭环。
@@ -48,6 +48,7 @@ Provider A（便宜） / Provider B（强）
 - [M1 Review 记录](docs/07-m1-review.md)
 - [M2 流式架构调研](docs/08-m2-streaming.md)
 - [M2 Review 记录](docs/09-m2-review.md)
+- [M3 评测骨架](services/gateway/eval/README.md)
 - [AGENTS.md](AGENTS.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md)
 
