@@ -1,6 +1,8 @@
-# llm-gateway-cs
+# Model Patchbay
 
-面向智能客服的 LLM 网关：**评测驱动路由、流式故障降级、调用成本对账**。
+**模型配线板** — 面向智能客服的评测驱动 LLM 网关：**评测驱动路由、流式故障降级、调用成本对账**。
+
+> *A patchbay routes any signal to any device; Model Patchbay routes any request to the right model.*
 
 > 状态：设计阶段。先写需求与架构，再进入实现；实现范围以 `docs/00-requirements.md` 为准。
 
