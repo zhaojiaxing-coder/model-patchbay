@@ -108,7 +108,7 @@
 ## 7. Java 框架默认策略
 
 - **默认**：Spring Boot + HTTP Client，业务服务不直接调用 Provider，也不重复网关的 LLM 编排。
-- **按需引入**：FAQ 需要 Java 侧 embedding / 向量检索 / chat memory 时，再引入 LangChain4j。
+- **按需引入**：FAQ 需要 Java 侧文档入库、chunking、embedding、pgvector 检索、可选 rerank 时，引入 LangChain4j；不使用其 `ChatLanguageModel`、`ChatMemory`、tool calling 编排。
 - **场景限定**：Spring AI Alibaba 只在阿里云/DashScope 部署、需要 Nacos/Higress 等生态时考虑。
 - **版本不是约束**：先定接口和边界，遇到兼容问题再替换；不在设计阶段锁死版本号。
 

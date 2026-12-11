@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    tier: str
+    model: str
+
+
+@dataclass(frozen=True)
+class Route:
+    provider: str
+    model: str
+    reason: str
+
+
+TASK_TO_TIER = {
+    "faq_answer": "cheap",
+    "ticket_extract": "strong",
+    "intent": "cheap",
+}
+
+
+def build_catalog() -> dict[str, ModelConfig]:
+    return {
+        "cheap": ModelConfig(
+            tier="cheap",
+            model=os.getenv("GATEWAY_CHEAP_MODEL", "fake-cheap"),
+        ),
+        "strong": ModelConfig(
+            tier="strong",
+            model=os.getenv("GATEWAY_STRONG_MODEL", "fake-strong"),
+        ),
+    }
+
+
+def route(task: str, catalog: dict[str, ModelConfig]) -> Route:
+    tier = TASK_TO_TIER.get(task, "cheap")
+    config = catalog[tier]
+    return Route(
+        provider=tier,
+        model=config.model,
+        reason=f"task={task} -> tier={tier}",
+    )
