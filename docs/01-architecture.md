@@ -290,7 +290,7 @@ CI 门禁 / 人工复核
 - **ADR-003**：MVP 差异化 A+B+C，D 支撑；E/F/G 后置。
 - **ADR-004**：工单规则 B：普通对话不建单；明确业务办理建单；低置信度/无法解决建草稿工单。
 - **ADR-005**：状态用正交区域 + 决策表；MVP 每区 3–5 态，不做无人消费的状态。
-- **ADR-006**：Java 业务服务默认 Spring Boot + HTTP，不默认引入 AI 框架；FAQ 需要 Java 侧 RAG 时再引入 LangChain4j；Spring AI Alibaba 仅在阿里云/DashScope 场景考虑。
+- **ADR-006**：Java 业务服务默认 Spring Boot + HTTP。LangChain4j 仅用于 FAQ 文档入库、chunking、embedding、pgvector 检索、可选 rerank；不使用其 `ChatLanguageModel` 直接调 LLM（避免绕过网关路由/成本/Trace），不使用 `ChatMemory` 与业务库消息双写，不承担 tool calling 编排。Spring AI / Spring AI Alibaba 不作为默认选择。
 - **ADR-007**：tool calling 只做跨 Provider 归一化，不执行工具、不做沙箱。
 
 ## 12. 与现成网关的差异

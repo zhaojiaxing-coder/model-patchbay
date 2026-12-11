@@ -144,7 +144,7 @@
 | O-4 | G 配额/公平调度 | 本期不接入；后续优先复用 LiteLLM/APISIX |
 | O-5 | 语义缓存/Guardrail | 不进入 MVP，作为后续可选模块 |
 | O-6 | tool calling | 做跨 Provider 归一化，不做工具执行/沙箱 |
-| O-7 | Java AI 框架 | 默认 Spring Boot + HTTP；FAQ 需要 Java 侧 RAG 时再引入 LangChain4j；Spring AI Alibaba 仅阿里云/DashScope 场景考虑 |
+| O-7 | Java AI 框架 | 默认 Spring Boot + HTTP；LangChain4j 仅用于 FAQ 入库/embedding/pgvector 检索；不使用 ChatModel/ChatMemory；Spring AI Alibaba 仅阿里云/DashScope 场景 |
 
 ## 9. 里程碑（按结果，不按周）
 
