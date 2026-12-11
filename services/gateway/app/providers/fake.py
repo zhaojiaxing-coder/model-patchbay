@@ -30,4 +30,5 @@ class FakeProvider:
             model=model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            usage_source="provider",
         )

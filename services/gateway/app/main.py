@@ -6,10 +6,16 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import settings
-from .ledger import InsufficientBudget, Ledger, LedgerError
+from .ledger import (
+    CurrencyMismatch,
+    InsufficientBudget,
+    Ledger,
+    LedgerError,
+)
 from .money import as_float, to_micros
 from .pricing import cost_micros, estimate_prompt_tokens, max_cost_micros, price_for
 from .providers import FakeProvider, OpenAICompatibleProvider, Provider, ProviderError
@@ -61,6 +67,16 @@ def create_app(
             to_micros(settings.default_budget),
             settings.currency,
         )
+        # A crash can leave attempts RESERVED. Move them to UNKNOWN so the
+        # reservation is visible to reconciliation instead of leaking forever.
+        open_attempts = await run_in_threadpool(ledger.recover_open_attempts)
+        for attempt in open_attempts:
+            if attempt.status == "RESERVED":
+                await run_in_threadpool(
+                    ledger.mark_unknown,
+                    request_id=attempt.request_id,
+                    attempt_no=attempt.attempt_no,
+                )
         yield
 
     app = FastAPI(title="Model Patchbay Gateway", version="0.1.0", lifespan=lifespan)
@@ -88,7 +104,7 @@ def create_app(
         return TraceResponse(**trace)
 
     @app.post("/v1/chat/completions", response_model=ChatResponse)
-    async def chat_completions(request: ChatRequest) -> ChatResponse:
+    async def chat_completions(request: ChatRequest):
         if request.stream:
             raise HTTPException(
                 status_code=400,
@@ -97,12 +113,50 @@ def create_app(
 
         task = str(request.metadata.get("task", "faq_answer"))
         scope = str(request.metadata.get("scope", settings.default_scope))
-        max_output_tokens = int(request.metadata.get("max_output_tokens", 512))
         prompt_version = str(
             request.metadata.get("prompt_version", settings.default_prompt_version)
         )
+        idempotency_key = _optional_str(request.metadata.get("idempotency_key"))
+
+        try:
+            max_output_tokens = int(request.metadata.get("max_output_tokens", 512))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="invalid max_output_tokens") from exc
+        if not 1 <= max_output_tokens <= 4096:
+            raise HTTPException(
+                status_code=400,
+                detail="max_output_tokens must be between 1 and 4096",
+            )
 
         request_id = f"req_{uuid4().hex}"
+
+        if idempotency_key is not None:
+            claimed, existing = await run_in_threadpool(
+                app.state.ledger.claim_idempotency,
+                scope=scope,
+                idempotency_key=idempotency_key,
+                request_id=request_id,
+            )
+            if not claimed:
+                if existing and existing.get("status") == "completed":
+                    return JSONResponse(content=existing["response_json"], status_code=200)
+                return JSONResponse(
+                    content={"detail": "duplicate request in progress"},
+                    status_code=409,
+                )
+
+        async def fail_idempotency() -> None:
+            if idempotency_key is not None:
+                await run_in_threadpool(
+                    app.state.ledger.fail_idempotency,
+                    scope=scope,
+                    idempotency_key=idempotency_key,
+                )
+
+        if not await run_in_threadpool(app.state.ledger.scope_exists, scope):
+            await fail_idempotency()
+            raise HTTPException(status_code=404, detail=f"budget scope not found: {scope}")
+
         chosen = route(task, app.state.catalog)
         provider = app.state.providers[chosen.provider]
         price = price_for(chosen.provider, chosen.model)
@@ -124,17 +178,18 @@ def create_app(
                 price_version=price.version,
             )
         except InsufficientBudget as exc:
+            await fail_idempotency()
             raise HTTPException(status_code=402, detail=str(exc)) from exc
+        except CurrencyMismatch as exc:
+            await fail_idempotency()
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LedgerError as exc:
+            await fail_idempotency()
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
         started = time.perf_counter()
-        try:
-            result = await provider.chat(request.messages, chosen.model)
-        except ProviderError as exc:
-            await run_in_threadpool(
-                app.state.ledger.release, request_id=request_id, attempt_no=1
-            )
+
+        async def trace_failure(status: str) -> None:
             latency_ms = int((time.perf_counter() - started) * 1000)
             await run_in_threadpool(
                 app.state.ledger.save_trace,
@@ -145,40 +200,88 @@ def create_app(
                 provider=chosen.provider,
                 model=chosen.model,
                 prompt_version=prompt_version,
-                status="provider_error",
+                status=status,
                 total_cost_micros=0,
                 currency=settings.currency,
                 latency_ms=latency_ms,
             )
+
+        try:
+            result = await provider.chat(
+                request.messages,
+                chosen.model,
+                max_tokens=max_output_tokens,
+            )
+        except ProviderError as exc:
+            await run_in_threadpool(
+                app.state.ledger.release, request_id=request_id, attempt_no=1
+            )
+            await trace_failure("provider_error")
+            await fail_idempotency()
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except Exception as exc:
+            # Unexpected adapter/parsing failure: release so the reservation
+            # does not leak, and expose a stable error to the caller.
+            await run_in_threadpool(
+                app.state.ledger.release, request_id=request_id, attempt_no=1
+            )
+            await trace_failure("internal_error")
+            await fail_idempotency()
+            raise HTTPException(status_code=500, detail="upstream adapter error") from exc
 
-        actual_micros = cost_micros(
-            price, result.prompt_tokens, result.completion_tokens
-        )
-        await run_in_threadpool(
-            app.state.ledger.settle,
-            request_id=request_id,
-            attempt_no=1,
-            actual_micros=actual_micros,
-            usage_source="provider",
-        )
         latency_ms = int((time.perf_counter() - started) * 1000)
-        await run_in_threadpool(
-            app.state.ledger.save_trace,
-            request_id=request_id,
-            session_id=_optional_str(request.metadata.get("session_id")),
-            task=task,
-            route_reason=chosen.reason,
-            provider=chosen.provider,
-            model=chosen.model,
-            prompt_version=prompt_version,
-            status="ok",
-            total_cost_micros=actual_micros,
-            currency=settings.currency,
-            latency_ms=latency_ms,
-        )
+        usage_source = result.usage_source
+        overage_micros = 0
 
-        return ChatResponse(
+        if usage_source == "unknown":
+            # The provider returned no trustworthy usage. Keep the reservation
+            # for reconciliation instead of recording a zero-cost call.
+            await run_in_threadpool(
+                app.state.ledger.mark_unknown,
+                request_id=request_id,
+                attempt_no=1,
+            )
+            await run_in_threadpool(
+                app.state.ledger.save_trace,
+                request_id=request_id,
+                session_id=_optional_str(request.metadata.get("session_id")),
+                task=task,
+                route_reason=chosen.reason,
+                provider=chosen.provider,
+                model=chosen.model,
+                prompt_version=prompt_version,
+                status="ok_unknown_usage",
+                total_cost_micros=0,
+                currency=settings.currency,
+                latency_ms=latency_ms,
+            )
+            actual_micros = 0
+        else:
+            actual_micros = cost_micros(
+                price, result.prompt_tokens, result.completion_tokens
+            )
+            attempt = await run_in_threadpool(
+                app.state.ledger.settle,
+                request_id=request_id,
+                attempt_no=1,
+                actual_micros=actual_micros,
+                usage_source=usage_source,
+                trace={
+                    "session_id": _optional_str(request.metadata.get("session_id")),
+                    "task": task,
+                    "route_reason": chosen.reason,
+                    "provider": chosen.provider,
+                    "model": chosen.model,
+                    "prompt_version": prompt_version,
+                    "status": "ok",
+                    "total_cost_micros": actual_micros,
+                    "currency": settings.currency,
+                    "latency_ms": latency_ms,
+                },
+            )
+            overage_micros = attempt.overage_micros
+
+        response = ChatResponse(
             id=request_id,
             created=int(time.time()),
             model=result.model,
@@ -200,15 +303,24 @@ def create_app(
                 "cost": as_float(actual_micros),
                 "currency": settings.currency,
                 "reserved": as_float(reservation_micros),
+                "overage": as_float(overage_micros),
+                "usage_source": usage_source,
                 "latency_ms": latency_ms,
             },
         )
+
+        if idempotency_key is not None:
+            await run_in_threadpool(
+                app.state.ledger.complete_idempotency,
+                scope=scope,
+                idempotency_key=idempotency_key,
+                response_json=response.model_dump(mode="json"),
+            )
+
+        return response
 
     return app
 
 
 def _optional_str(value: object) -> str | None:
     return str(value) if value is not None else None
-
-
-app = create_app()

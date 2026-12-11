@@ -43,6 +43,11 @@ Provider A（便宜） / Provider B（强）
 - [评测方案](docs/02-evaluation.md)
 - [开源选型与集成](docs/03-open-source.md)
 - [面试讲述与简历表达](docs/04-interview.md)
+- [工程规范](docs/05-engineering-standards.md)
+- [Review 流程](docs/06-review-workflow.md)
+- [M1 Review 记录](docs/07-m1-review.md)
+- [AGENTS.md](AGENTS.md)
+- [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## 非目标
 
