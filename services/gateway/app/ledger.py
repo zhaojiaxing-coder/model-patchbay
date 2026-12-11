@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Any
 
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from .money import as_float
@@ -16,7 +18,10 @@ SCHEMA = [
         limit_micros BIGINT NOT NULL,
         reserved_micros BIGINT NOT NULL DEFAULT 0,
         spent_micros BIGINT NOT NULL DEFAULT 0,
-        updated_at TIMESTAMPTZ NOT NULL
+        updated_at TIMESTAMPTZ NOT NULL,
+        CHECK (limit_micros >= 0),
+        CHECK (reserved_micros >= 0),
+        CHECK (spent_micros >= 0)
     )
     """,
     """
@@ -29,12 +34,16 @@ SCHEMA = [
         currency TEXT NOT NULL,
         reserved_micros BIGINT NOT NULL,
         settled_micros BIGINT,
+        overage_micros BIGINT NOT NULL DEFAULT 0,
         status TEXT NOT NULL,
         usage_source TEXT,
         price_version TEXT,
         created_at TIMESTAMPTZ NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL,
-        PRIMARY KEY (request_id, attempt_no)
+        PRIMARY KEY (request_id, attempt_no),
+        CHECK (reserved_micros >= 0),
+        CHECK (settled_micros IS NULL OR settled_micros >= 0),
+        CHECK (overage_micros >= 0)
     )
     """,
     """
@@ -53,6 +62,18 @@ SCHEMA = [
         created_at TIMESTAMPTZ NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+        scope TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        response_json JSONB,
+        created_at TIMESTAMPTZ NOT NULL,
+        PRIMARY KEY (scope, idempotency_key)
+    )
+    """,
+    "ALTER TABLE attempts ADD COLUMN IF NOT EXISTS overage_micros BIGINT NOT NULL DEFAULT 0",
     "CREATE INDEX IF NOT EXISTS idx_attempts_status ON attempts(status)",
 ]
 
@@ -73,6 +94,10 @@ class AttemptStateError(LedgerError):
     pass
 
 
+class CurrencyMismatch(LedgerError):
+    pass
+
+
 @dataclass(frozen=True)
 class Attempt:
     request_id: str
@@ -83,13 +108,14 @@ class Attempt:
     currency: str
     reserved_micros: int
     settled_micros: int | None
+    overage_micros: int
     status: str
     usage_source: str | None
     price_version: str | None
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Ledger:
@@ -98,6 +124,9 @@ class Ledger:
     Amounts are stored as integer micro-units. All writes take a row lock on
     the budget first, then on the attempt, so reserve/settle/release share a
     consistent lock order and cannot oversell a budget.
+
+    Settlement never exceeds the reserved amount: any excess is recorded in
+    ``overage_micros`` for reconciliation instead of driving the budget negative.
     """
 
     def __init__(
@@ -135,6 +164,13 @@ class Ledger:
                     (scope, currency, limit_micros, _now()),
                 )
 
+    def scope_exists(self, scope: str) -> bool:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM budgets WHERE scope = %s", (scope,)
+            ).fetchone()
+            return row is not None
+
     def reserve(
         self,
         *,
@@ -158,6 +194,10 @@ class Ledger:
                 ).fetchone()
                 if budget is None:
                     raise LedgerError(f"budget scope not initialized: {scope}")
+                if budget["currency"] != currency:
+                    raise CurrencyMismatch(
+                        f"scope {scope} uses {budget['currency']}, got {currency}"
+                    )
 
                 existing = conn.execute(
                     "SELECT * FROM attempts WHERE request_id = %s AND attempt_no = %s",
@@ -185,9 +225,10 @@ class Ledger:
                 conn.execute(
                     "INSERT INTO attempts("
                     "request_id, attempt_no, scope, provider, model, currency, "
-                    "reserved_micros, settled_micros, status, usage_source, price_version, "
-                    "created_at, updated_at"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, 'RESERVED', NULL, %s, %s, %s)",
+                    "reserved_micros, settled_micros, overage_micros, status, "
+                    "usage_source, price_version, created_at, updated_at"
+                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, 0, 'RESERVED', "
+                    "NULL, %s, %s, %s)",
                     (
                         request_id,
                         attempt_no,
@@ -214,6 +255,7 @@ class Ledger:
         attempt_no: int,
         actual_micros: int,
         usage_source: str,
+        trace: dict[str, Any] | None = None,
     ) -> Attempt:
         if actual_micros < 0:
             raise ValueError("actual_micros must be non-negative")
@@ -242,23 +284,22 @@ class Ledger:
                         f"cannot settle attempt in status {attempt['status']}"
                     )
 
+                billable = min(actual_micros, attempt["reserved_micros"])
+                overage = actual_micros - billable
                 now = _now()
                 conn.execute(
                     "UPDATE attempts SET status = 'SETTLED', settled_micros = %s, "
-                    "usage_source = %s, updated_at = %s "
+                    "overage_micros = %s, usage_source = %s, updated_at = %s "
                     "WHERE request_id = %s AND attempt_no = %s",
-                    (actual_micros, usage_source, now, request_id, attempt_no),
+                    (actual_micros, overage, usage_source, now, request_id, attempt_no),
                 )
                 conn.execute(
                     "UPDATE budgets SET reserved_micros = reserved_micros - %s, "
                     "spent_micros = spent_micros + %s, updated_at = %s WHERE scope = %s",
-                    (
-                        attempt["reserved_micros"],
-                        actual_micros,
-                        now,
-                        attempt["scope"],
-                    ),
+                    (attempt["reserved_micros"], billable, now, attempt["scope"]),
                 )
+                if trace is not None:
+                    self._insert_trace(conn, request_id, trace)
                 row = conn.execute(
                     "SELECT * FROM attempts WHERE request_id = %s AND attempt_no = %s",
                     (request_id, attempt_no),
@@ -363,6 +404,47 @@ class Ledger:
             ).fetchall()
             return [self._to_attempt(row) for row in rows]
 
+    def claim_idempotency(
+        self, *, scope: str, idempotency_key: str, request_id: str
+    ) -> tuple[bool, dict | None]:
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                inserted = conn.execute(
+                    "INSERT INTO idempotency_keys("
+                    "scope, idempotency_key, request_id, status, response_json, created_at"
+                    ") VALUES (%s, %s, %s, 'in_progress', NULL, %s) "
+                    "ON CONFLICT (scope, idempotency_key) DO NOTHING RETURNING request_id",
+                    (scope, idempotency_key, request_id, _now()),
+                ).fetchone()
+                if inserted is not None:
+                    return True, None
+                existing = conn.execute(
+                    "SELECT * FROM idempotency_keys "
+                    "WHERE scope = %s AND idempotency_key = %s",
+                    (scope, idempotency_key),
+                ).fetchone()
+                return False, existing
+
+    def complete_idempotency(
+        self, *, scope: str, idempotency_key: str, response_json: dict[str, Any]
+    ) -> None:
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE idempotency_keys SET status = 'completed', "
+                    "response_json = %s WHERE scope = %s AND idempotency_key = %s",
+                    (Jsonb(response_json), scope, idempotency_key),
+                )
+
+    def fail_idempotency(self, *, scope: str, idempotency_key: str) -> None:
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                conn.execute(
+                    "DELETE FROM idempotency_keys "
+                    "WHERE scope = %s AND idempotency_key = %s",
+                    (scope, idempotency_key),
+                )
+
     def save_trace(
         self,
         *,
@@ -380,28 +462,21 @@ class Ledger:
     ) -> None:
         with self.pool.connection() as conn:
             with conn.transaction():
-                conn.execute(
-                    "INSERT INTO request_traces("
-                    "request_id, session_id, task, route_reason, provider, model, "
-                    "prompt_version, status, total_cost_micros, currency, latency_ms, created_at"
-                    ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (request_id) DO UPDATE SET "
-                    "status = EXCLUDED.status, total_cost_micros = EXCLUDED.total_cost_micros, "
-                    "latency_ms = EXCLUDED.latency_ms",
-                    (
-                        request_id,
-                        session_id,
-                        task,
-                        route_reason,
-                        provider,
-                        model,
-                        prompt_version,
-                        status,
-                        total_cost_micros,
-                        currency,
-                        latency_ms,
-                        _now(),
-                    ),
+                self._insert_trace(
+                    conn,
+                    request_id,
+                    {
+                        "session_id": session_id,
+                        "task": task,
+                        "route_reason": route_reason,
+                        "provider": provider,
+                        "model": model,
+                        "prompt_version": prompt_version,
+                        "status": status,
+                        "total_cost_micros": total_cost_micros,
+                        "currency": currency,
+                        "latency_ms": latency_ms,
+                    },
                 )
 
     def get_trace(self, request_id: str) -> dict | None:
@@ -427,6 +502,32 @@ class Ledger:
             }
 
     @staticmethod
+    def _insert_trace(conn, request_id: str, trace: dict[str, Any]) -> None:
+        conn.execute(
+            "INSERT INTO request_traces("
+            "request_id, session_id, task, route_reason, provider, model, "
+            "prompt_version, status, total_cost_micros, currency, latency_ms, created_at"
+            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (request_id) DO UPDATE SET "
+            "status = EXCLUDED.status, total_cost_micros = EXCLUDED.total_cost_micros, "
+            "latency_ms = EXCLUDED.latency_ms",
+            (
+                request_id,
+                trace.get("session_id"),
+                trace.get("task"),
+                trace.get("route_reason"),
+                trace.get("provider"),
+                trace.get("model"),
+                trace.get("prompt_version"),
+                trace.get("status"),
+                trace.get("total_cost_micros", 0),
+                trace.get("currency"),
+                trace.get("latency_ms"),
+                _now(),
+            ),
+        )
+
+    @staticmethod
     def _to_attempt(row: dict) -> Attempt:
         return Attempt(
             request_id=row["request_id"],
@@ -437,6 +538,7 @@ class Ledger:
             currency=row["currency"],
             reserved_micros=row["reserved_micros"],
             settled_micros=row["settled_micros"],
+            overage_micros=row["overage_micros"],
             status=row["status"],
             usage_source=row["usage_source"],
             price_version=row["price_version"],

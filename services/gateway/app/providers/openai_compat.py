@@ -49,16 +49,54 @@ class OpenAICompatibleProvider:
                 f"{self.name}: HTTP {response.status_code}: {response.text[:300]}"
             )
 
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProviderError(f"{self.name}: invalid JSON response") from exc
+
+        if not isinstance(data, dict):
+            raise ProviderError(f"{self.name}: response is not a JSON object")
+
         try:
             content = data["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise TypeError("content is not a string")
         except (KeyError, IndexError, TypeError) as exc:
             raise ProviderError(f"{self.name}: malformed response") from exc
 
-        usage = data.get("usage") or {}
+        usage = data.get("usage")
+        result_model = data.get("model", model)
+        if (
+            not isinstance(usage, dict)
+            or "prompt_tokens" not in usage
+            or "completion_tokens" not in usage
+        ):
+            return ProviderResult(
+                content=content,
+                model=result_model,
+                prompt_tokens=0,
+                completion_tokens=0,
+                usage_source="unknown",
+            )
+
+        try:
+            prompt_tokens = int(usage["prompt_tokens"])
+            completion_tokens = int(usage["completion_tokens"])
+            if prompt_tokens < 0 or completion_tokens < 0:
+                raise ValueError("negative usage")
+        except (TypeError, ValueError):
+            return ProviderResult(
+                content=content,
+                model=result_model,
+                prompt_tokens=0,
+                completion_tokens=0,
+                usage_source="unknown",
+            )
+
         return ProviderResult(
             content=content,
-            model=data.get("model", model),
-            prompt_tokens=int(usage.get("prompt_tokens", 0)),
-            completion_tokens=int(usage.get("completion_tokens", 0)),
+            model=result_model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            usage_source="provider",
         )

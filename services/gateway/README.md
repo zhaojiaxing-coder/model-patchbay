@@ -27,7 +27,7 @@ python3 -m venv .venv
 ```bash
 cd services/gateway
 GATEWAY_DATABASE_URL=postgresql://$USER@127.0.0.1:55432/model_patchbay \
-.venv/bin/uvicorn app.main:app --reload --port 8000
+.venv/bin/uvicorn app.main:create_app --factory --reload --port 8000
 ```
 
 ## API

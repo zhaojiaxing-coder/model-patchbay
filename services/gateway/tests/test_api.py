@@ -5,7 +5,25 @@ from fastapi.testclient import TestClient
 from app.ledger import Ledger
 from app.main import create_app
 from app.money import to_micros
-from app.providers import FakeProvider
+from app.providers import FakeProvider, ProviderResult
+
+
+class CaptureProvider:
+    name = "capture"
+
+    def __init__(self, usage_source: str = "provider") -> None:
+        self.kwargs: dict | None = None
+        self.usage_source = usage_source
+
+    async def chat(self, messages, model, **kwargs):
+        self.kwargs = kwargs
+        return ProviderResult(
+            content="captured",
+            model=model,
+            prompt_tokens=10,
+            completion_tokens=5,
+            usage_source=self.usage_source,
+        )
 
 
 def make_client(ledger: Ledger, scope: str, *, cheap=None, strong=None) -> TestClient:
@@ -88,3 +106,81 @@ def test_trace_endpoint(ledger, scope):
     assert data["request_id"] == request_id
     assert data["status"] == "ok"
     assert data["total_cost"] > 0
+
+
+def test_max_tokens_is_passed_to_provider(ledger, scope):
+    provider = CaptureProvider()
+    client = make_client(ledger, scope, cheap=provider)
+    response = client.post(
+        "/v1/chat/completions",
+        json=payload(scope, max_output_tokens=64),
+    )
+    assert response.status_code == 200
+    assert provider.kwargs is not None
+    assert provider.kwargs["max_tokens"] == 64
+
+
+def test_unknown_usage_keeps_reservation(ledger, scope):
+    provider = CaptureProvider(usage_source="unknown")
+    client = make_client(ledger, scope, cheap=provider)
+    response = client.post("/v1/chat/completions", json=payload(scope))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["metadata"]["usage_source"] == "unknown"
+    assert body["metadata"]["cost"] == 0
+    assert ledger.balance(scope)["reserved"] > 0
+    trace = client.get(f"/v1/traces/{body['metadata']['request_id']}").json()
+    assert trace["status"] == "ok_unknown_usage"
+
+
+def test_idempotency_key_replays_response(ledger, scope):
+    client = make_client(ledger, scope)
+    first = client.post(
+        "/v1/chat/completions",
+        json=payload(scope, idempotency_key="key-1"),
+    )
+    assert first.status_code == 200
+    spent_after_first = ledger.balance(scope)["spent"]
+
+    second = client.post(
+        "/v1/chat/completions",
+        json=payload(scope, idempotency_key="key-1"),
+    )
+    assert second.status_code == 200
+    assert second.json()["metadata"]["request_id"] == first.json()["metadata"]["request_id"]
+    assert ledger.balance(scope)["spent"] == spent_after_first
+
+
+def test_unknown_scope_returns_404(ledger, scope):
+    client = make_client(ledger, scope)
+    response = client.post(
+        "/v1/chat/completions",
+        json=payload(f"{scope}_missing"),
+    )
+    assert response.status_code == 404
+
+
+def test_startup_recovery_marks_reserved_unknown(ledger, scope):
+    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
+    ledger.reserve(
+        scope=scope,
+        request_id=f"{scope}:recover",
+        attempt_no=1,
+        provider="cheap",
+        model="fake-cheap",
+        amount_micros=to_micros("0.10"),
+        currency="CNY",
+    )
+
+    app = create_app(
+        ledger=ledger,
+        providers={"cheap": FakeProvider("cheap"), "strong": FakeProvider("strong")},
+    )
+    with TestClient(app):
+        pass
+
+    recovered = [
+        attempt for attempt in ledger.recover_open_attempts() if attempt.scope == scope
+    ]
+    assert len(recovered) == 1
+    assert recovered[0].status == "UNKNOWN"

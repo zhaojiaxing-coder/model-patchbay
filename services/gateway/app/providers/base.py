@@ -12,6 +12,7 @@ class ProviderResult:
     model: str
     prompt_tokens: int
     completion_tokens: int
+    usage_source: str = "provider"
 
 
 class ProviderError(Exception):

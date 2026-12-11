@@ -29,8 +29,10 @@ def price_for(tier: str, model: str) -> Price:
 
 
 def estimate_prompt_tokens(messages: list[ChatMessage]) -> int:
-    # Rough, provider-independent estimate used only for reservation.
-    return max(1, sum(len(m.content) for m in messages) // 4)
+    # Conservative, provider-independent estimate used for reservation.
+    # One token per character overestimates English but avoids under-reserving
+    # Chinese/CJK prompts, where a 4-chars-per-token heuristic is too low.
+    return max(1, sum(len(m.content) for m in messages) + 4)
 
 
 def cost_micros(price: Price, prompt_tokens: int, completion_tokens: int) -> int:
