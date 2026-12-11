@@ -46,6 +46,7 @@ Provider A（便宜） / Provider B（强）
 - [工程规范](docs/05-engineering-standards.md)
 - [Review 流程](docs/06-review-workflow.md)
 - [M1 Review 记录](docs/07-m1-review.md)
+- [M2 流式架构调研](docs/08-m2-streaming.md)
 - [AGENTS.md](AGENTS.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md)
 
