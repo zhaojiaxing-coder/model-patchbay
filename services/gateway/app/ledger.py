@@ -306,7 +306,13 @@ class Ledger:
                 ).fetchone()
                 return self._to_attempt(row)
 
-    def mark_unknown(self, *, request_id: str, attempt_no: int) -> Attempt:
+    def mark_unknown(
+        self,
+        *,
+        request_id: str,
+        attempt_no: int,
+        trace: dict[str, Any] | None = None,
+    ) -> Attempt:
         with self.pool.connection() as conn:
             with conn.transaction():
                 info = conn.execute(
@@ -330,6 +336,8 @@ class Ledger:
                     "WHERE request_id = %s AND attempt_no = %s",
                     (_now(), request_id, attempt_no),
                 )
+                if trace is not None:
+                    self._insert_trace(conn, request_id, trace)
                 row = conn.execute(
                     "SELECT * FROM attempts WHERE request_id = %s AND attempt_no = %s",
                     (request_id, attempt_no),

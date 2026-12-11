@@ -1,9 +1,12 @@
-# Model Patchbay Gateway (M1)
+# Model Patchbay Gateway (M1 + M2)
 
-M1 scope: unified non-streaming chat API, two provider adapters (or fake providers),
+M1: unified non-streaming chat API, two provider adapters (or fake providers),
 PostgreSQL budget ledger, Trace, static task routing.
 
-Not in M1: SSE streaming, fallback, Prompt gate, eval harness, business service.
+M2: SSE streaming, first-content commit point, one pre-content fallback,
+mid-stream incomplete, client cancellation, usage/unknown handling.
+
+Not in M1/M2: Prompt gate, eval harness, business service, shared provider pool/backpressure.
 
 ## Requirements
 
@@ -35,7 +38,7 @@ GATEWAY_DATABASE_URL=postgresql://$USER@127.0.0.1:55432/model_patchbay \
 - `GET /health`
 - `GET /v1/balance?scope=default`
 - `GET /v1/traces/{request_id}`
-- `POST /v1/chat/completions` (stream=false in M1)
+- `POST /v1/chat/completions` (supports `stream=true`; SSE events `delta / error / done`)
 
 Example:
 

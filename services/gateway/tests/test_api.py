@@ -87,12 +87,13 @@ def test_provider_error_releases_reservation(ledger, scope):
     assert balance["spent"] == 0
 
 
-def test_streaming_is_rejected_in_m1(ledger, scope):
+def test_streaming_is_supported_in_m2(ledger, scope):
     client = make_client(ledger, scope)
     body = payload(scope)
     body["stream"] = True
     response = client.post("/v1/chat/completions", json=body)
-    assert response.status_code == 400
+    assert response.status_code == 200
+    assert "event: done" in response.text
 
 
 def test_trace_endpoint(ledger, scope):

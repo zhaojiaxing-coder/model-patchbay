@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import settings
@@ -29,6 +29,7 @@ from .schemas import (
     TraceResponse,
     Usage,
 )
+from .streaming import StreamingChat
 
 
 def build_providers() -> dict[str, Provider]:
@@ -105,12 +106,6 @@ def create_app(
 
     @app.post("/v1/chat/completions", response_model=ChatResponse)
     async def chat_completions(request: ChatRequest):
-        if request.stream:
-            raise HTTPException(
-                status_code=400,
-                detail="streaming is planned for M2; send stream=false",
-            )
-
         task = str(request.metadata.get("task", "faq_answer"))
         scope = str(request.metadata.get("scope", settings.default_scope))
         prompt_version = str(
@@ -126,6 +121,44 @@ def create_app(
             raise HTTPException(
                 status_code=400,
                 detail="max_output_tokens must be between 1 and 4096",
+            )
+
+        if request.stream:
+            if idempotency_key is not None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="idempotency_key is not supported for streaming yet",
+                )
+            if not await run_in_threadpool(app.state.ledger.scope_exists, scope):
+                raise HTTPException(
+                    status_code=404, detail=f"budget scope not found: {scope}"
+                )
+            chat = StreamingChat(
+                ledger=app.state.ledger,
+                providers=app.state.providers,
+                catalog=app.state.catalog,
+                request=request,
+                task=task,
+                scope=scope,
+                prompt_version=prompt_version,
+                max_output_tokens=max_output_tokens,
+                currency=settings.currency,
+            )
+            try:
+                await chat.prepare()
+            except InsufficientBudget as exc:
+                raise HTTPException(status_code=402, detail=str(exc)) from exc
+            except CurrencyMismatch as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except LedgerError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            return StreamingResponse(
+                chat.events(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                },
             )
 
         request_id = f"req_{uuid4().hex}"
