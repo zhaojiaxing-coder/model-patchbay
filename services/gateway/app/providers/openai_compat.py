@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
+
 import httpx
 
 from ..schemas import ChatMessage
-from .base import ProviderError, ProviderResult
+from .base import ProviderError, ProviderResult, StreamEvent
 
 
 class OpenAICompatibleProvider:
@@ -100,3 +103,131 @@ class OpenAICompatibleProvider:
             completion_tokens=completion_tokens,
             usage_source="provider",
         )
+
+    async def stream(
+        self,
+        messages: list[ChatMessage],
+        model: str,
+        **kwargs: object,
+    ) -> AsyncIterator[StreamEvent]:
+        payload: dict[str, object] = {
+            "model": model,
+            "messages": [m.model_dump() for m in messages],
+            "stream": True,
+        }
+        payload.update(kwargs)
+        payload.setdefault("stream_options", {"include_usage": True})
+
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        finish_reason: str | None = None
+        prompt_tokens = 0
+        completion_tokens = 0
+        saw_usage = False
+        saw_done = False
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self.base_url}/chat/completions",
+                    json=payload,
+                    headers=headers,
+                ) as response:
+                    if response.status_code >= 400:
+                        body = (await response.aread()).decode("utf-8", errors="replace")
+                        raise ProviderError(
+                            f"{self.name}: HTTP {response.status_code}: {body[:300]}"
+                        )
+
+                    async for raw_line in response.aiter_lines():
+                        line = raw_line.strip()
+                        if not line or line.startswith(":"):
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            saw_done = True
+                            break
+
+                        try:
+                            obj = json.loads(data)
+                        except ValueError as exc:
+                            raise ProviderError(f"{self.name}: invalid SSE JSON") from exc
+                        if not isinstance(obj, dict):
+                            continue
+
+                        usage = obj.get("usage")
+                        if (
+                            isinstance(usage, dict)
+                            and "prompt_tokens" in usage
+                            and "completion_tokens" in usage
+                        ):
+                            try:
+                                prompt_tokens = int(usage["prompt_tokens"])
+                                completion_tokens = int(usage["completion_tokens"])
+                                if prompt_tokens < 0 or completion_tokens < 0:
+                                    raise ValueError("negative usage")
+                                saw_usage = True
+                            except (TypeError, ValueError):
+                                saw_usage = False
+
+                        choices = obj.get("choices") or []
+                        if choices:
+                            if not isinstance(choices, list):
+                                raise ProviderError(f"{self.name}: choices is not a list")
+                            choice = choices[0]
+                            if not isinstance(choice, dict):
+                                raise ProviderError(f"{self.name}: malformed choice")
+                            delta = choice.get("delta") or {}
+                            if not isinstance(delta, dict):
+                                raise ProviderError(f"{self.name}: malformed delta")
+                            content = delta.get("content")
+                            if isinstance(content, str) and content:
+                                yield StreamEvent(
+                                    kind="delta",
+                                    content=content,
+                                    visible=True,
+                                )
+                            tool_calls = delta.get("tool_calls")
+                            if tool_calls:
+                                if not isinstance(tool_calls, list):
+                                    raise ProviderError(
+                                        f"{self.name}: malformed tool_calls"
+                                    )
+                                visible = any(
+                                    isinstance(tc, dict)
+                                    and isinstance(tc.get("function"), dict)
+                                    and isinstance(
+                                        tc["function"].get("arguments"), str
+                                    )
+                                    and bool(tc["function"]["arguments"])
+                                    for tc in tool_calls
+                                )
+                                yield StreamEvent(
+                                    kind="delta",
+                                    tool_call_delta={"tool_calls": tool_calls},
+                                    visible=visible,
+                                )
+                            finish = choice.get("finish_reason")
+                            if finish:
+                                finish_reason = finish
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"{self.name}: transport error: {exc}") from exc
+
+        if saw_usage:
+            yield StreamEvent(
+                kind="done",
+                finish_reason=finish_reason,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                usage_source="provider",
+                incomplete=not saw_done,
+            )
+        else:
+            yield StreamEvent(
+                kind="done",
+                finish_reason=finish_reason,
+                usage_source="unknown",
+                incomplete=not saw_done,
+            )

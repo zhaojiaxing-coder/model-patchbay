@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from ..schemas import ChatMessage
 
@@ -13,6 +14,19 @@ class ProviderResult:
     prompt_tokens: int
     completion_tokens: int
     usage_source: str = "provider"
+
+
+@dataclass(frozen=True)
+class StreamEvent:
+    kind: str  # "delta" | "done"
+    content: str = ""
+    tool_call_delta: dict[str, Any] | None = None
+    finish_reason: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    usage_source: str = "unknown"
+    incomplete: bool = False
+    visible: bool = False  # non-empty text or tool arguments; role/id/name don't count
 
 
 class ProviderError(Exception):
@@ -28,4 +42,12 @@ class Provider(Protocol):
         model: str,
         **kwargs: object,
     ) -> ProviderResult:
+        ...
+
+    def stream(
+        self,
+        messages: list[ChatMessage],
+        model: str,
+        **kwargs: object,
+    ) -> AsyncIterator[StreamEvent]:
         ...

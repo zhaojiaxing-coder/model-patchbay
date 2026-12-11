@@ -45,3 +45,14 @@ def route(task: str, catalog: dict[str, ModelConfig]) -> Route:
         model=config.model,
         reason=f"task={task} -> tier={tier}",
     )
+
+
+def fallback_route(task: str, catalog: dict[str, ModelConfig]) -> Route:
+    tier = TASK_TO_TIER.get(task, "cheap")
+    other = "strong" if tier == "cheap" else "cheap"
+    config = catalog[other]
+    return Route(
+        provider=other,
+        model=config.model,
+        reason=f"fallback({task}) -> tier={other}",
+    )

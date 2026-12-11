@@ -55,8 +55,8 @@ data: {"request_id":"...","finish_reason":"stop","incomplete":false,
 
 - `done` 是唯一成功/不完整终帧；
 - 正常结束必须收到 `done`；EOF 前没收到 → Java 标记 incomplete；
-- 首内容前 HTTP 错误用普通状态码（429/502/504）+ JSON 错误体；
-- 首内容后不能改状态码：先 `error`，再 `done(incomplete=true)`；
+- **建立流之前**的错误（鉴权、scope、预算、参数）用 HTTP 状态码 + JSON 错误体；
+- **一旦返回 `StreamingResponse`**，Provider 错误统一用 `event: error` + `done(incomplete=true)`，不再尝试修改 HTTP 状态码；
 - Java 超时/取消应关闭响应体；网关检测断连后取消上游。
 
 ## 5. 取消与背压
