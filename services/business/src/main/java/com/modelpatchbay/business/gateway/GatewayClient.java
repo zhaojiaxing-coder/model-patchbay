@@ -2,6 +2,8 @@ package com.modelpatchbay.business.gateway;
 
 import com.modelpatchbay.business.gateway.api.GatewayChatRequest;
 import com.modelpatchbay.business.gateway.api.GatewayChatResponse;
+import java.util.Map;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -45,6 +47,28 @@ public class GatewayClient {
                     "GATEWAY_TIMEOUT",
                     exception.getMessage(),
                     exception
+            );
+        }
+    }
+
+    public Map<String, Object> trace(String requestId) {
+        try {
+            return restClient.get()
+                    .uri("/v1/traces/{requestId}", requestId)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<>() {
+                    });
+        } catch (RestClientResponseException exception) {
+            throw new GatewayException(
+                    exception.getStatusCode().value(),
+                    "GATEWAY_TRACE_ERROR",
+                    exception.getResponseBodyAsString(),
+                    exception
+            );
+        } catch (ResourceAccessException exception) {
+            throw new GatewayException(
+                    504, "GATEWAY_TIMEOUT", exception.getMessage(), exception
             );
         }
     }

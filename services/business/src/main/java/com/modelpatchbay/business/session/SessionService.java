@@ -279,7 +279,6 @@ public class SessionService {
             messages.add(new GatewayMessage(MessageRole.SYSTEM.value(), faqContext));
         }
         messages.addAll(history(sessionId));
-        messages.add(new GatewayMessage(MessageRole.USER.value(), request.getContent()));
         gatewayRequest.setMessages(messages);
         gatewayRequest.getMetadata().put(MetadataKeys.TASK, decision.getTask());
         gatewayRequest.getMetadata().put(MetadataKeys.SCOPE, MetadataKeys.BUSINESS_SCOPE);

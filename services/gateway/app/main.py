@@ -70,6 +70,12 @@ def create_app(
             to_micros(settings.default_budget),
             settings.currency,
         )
+        await run_in_threadpool(
+            ledger.ensure_budget,
+            settings.business_scope,
+            to_micros(settings.business_budget),
+            settings.currency,
+        )
         # A crash can leave attempts RESERVED. Move them to UNKNOWN so the
         # reservation is visible to reconciliation instead of leaking forever.
         open_attempts = await run_in_threadpool(ledger.recover_open_attempts)

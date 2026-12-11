@@ -33,6 +33,12 @@ GATEWAY_DATABASE_URL=postgresql://$USER@127.0.0.1:55432/model_patchbay \
 .venv/bin/uvicorn app.main:create_app --factory --reload --port 8000
 ```
 
+Startup ensures two budget scopes: `default` and `business`. Override with
+`GATEWAY_BUSINESS_SCOPE` / `GATEWAY_BUSINESS_BUDGET` (default `business` / `5.00`).
+
+Streaming requests do not support `idempotency_key`; use non-streaming calls
+for gateway-level idempotency, or rely on the Java business turn table.
+
 ## API
 
 - `GET /health`

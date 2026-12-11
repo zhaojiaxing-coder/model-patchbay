@@ -59,7 +59,9 @@ columns. Keep the API and database in UTC; convert at the presentation boundary.
 
 - `POST /api/sessions` — create session
 - `POST /api/sessions/{id}/messages` — send a turn (`turnId`, `content`, optional `idempotencyKey`)
+- `POST /api/sessions/{id}/messages/stream` — same request, SSE `delta / done / error`
 - `GET /api/sessions/{id}` — session, messages, ticket summary, handoff state
+- `GET /api/traces/{requestId}` — proxy the gateway Trace
 - `POST /api/tickets/{id}/confirm` — confirm a DRAFT ticket
 - `POST /api/tickets/{id}/cancel` — cancel a DRAFT ticket
 - `GET /api/tickets/{id}` — ticket detail
@@ -91,22 +93,32 @@ columns. Keep the API and database in UTC; convert at the presentation boundary.
 5. Gateway HTTP calls happen outside the database transaction; failures mark the
    turn FAILED so a retry can proceed.
 
+## Streaming (M5)
+
+`POST /api/sessions/{id}/messages/stream` claims the turn, proxies gateway SSE
+deltas, and persists the assistant message only after `done`. Cancellation
+closes the in-flight `sendAsync`, the arrived response body, and the SSE
+emitter; complete/cancel share one terminal CAS. The frontend lives in
+`frontend/`; see `docs/10-m5-frontend.md`.
+
+The streaming gateway request does **not** send `idempotency_key` (M2 rejects
+that combination). Turn idempotency stays in `turns`.
+
 ## Tests
 
 ```bash
 mvn -q test
 ```
 
-Current coverage: health endpoint, intent policy, ticket extraction, session
-service decisions/replay. PostgreSQL/Flyway and real HTTP flows are verified by
-the local smoke script; concurrent turn and ticket races are checked manually
-with barrier clients.
+18 tests: health, intent, ticket extraction, session decisions/replay,
+streaming cancellation races, response-body close, read-unblock, and
+complete/cancel ownership. PostgreSQL/Flyway and real HTTP flows are verified
+by local smoke tests.
 
-## Not in M4
+## Not in M4/M5
 
-- SSE consumption (M5)
-- Frontend (M5)
 - Full agent workbench, queues, SLA, RBAC
 - LangChain4j/pgvector FAQ retrieval (only if simple FAQ retrieval proves
   insufficient)
-- Long-session keyset pagination and archival (M5/M6)
+- Long-session keyset pagination and archival (M6)
+- Production TLS, PII redaction, Trace history list
