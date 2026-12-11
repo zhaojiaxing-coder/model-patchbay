@@ -1,0 +1,271 @@
+# 架构设计 v0.1
+
+> 状态：草案。与 `docs/00-requirements.md` 配套；实现前先评审。
+
+## 1. 系统上下文
+
+```text
+客户
+  |
+  v
+TS 前端（聊天页 / 工单卡片 / 网关面板）
+  |
+  v
+Java 业务服务（Spring Boot）
+  |  - 会话、消息
+  |  - 意图识别
+  |  - FAQ 检索
+  |  - 工单抽取与状态机
+  |  - 低置信度策略
+  v
+Python FastAPI 网关
+  |  - 统一 API / SSE
+  |  - Provider 适配
+  |  - 路由 / 回退 / 熔断
+  |  - 成本账本
+  |  - Trace
+  |  - 评测与 Prompt 版本
+  v
+Provider A（便宜） / Provider B（强）
+```
+
+**职责边界**
+
+- Java 服务决定“业务上要不要建单/转人工”；网关不承载业务规则。
+- 网关决定“用哪个模型、怎么失败、花多少钱”；Java 服务不直接调用 Provider。
+- 前端只消费 Java 服务的接口；网关面板按需直连网关只读接口。
+
+## 2. 组件
+
+### 2.1 Python 网关
+
+| 模块 | 职责 |
+|---|---|
+| `api` | OpenAI 兼容接口、SSE、鉴权、请求校验 |
+| `providers` | Provider Adapter：鉴权、请求/响应归一化、usage 解析 |
+| `router` | 任务分类、特征提取、模型选择、路由原因 |
+| `resilience` | 超时、重试预算、熔断、fallback 链 |
+| `streaming` | SSE 状态机、首 token 边界、取消传播 |
+| `ledger` | 预算预留、结算、未知用量、成本归因 |
+| `trace` | 请求级 Trace、指标 |
+| `eval` | 评测集回放、指标计算、报告 |
+| `prompts` | Prompt 版本、门禁、灰度（后续） |
+| `integrations` | 语义缓存、Guardrail、配额（可选） |
+
+### 2.2 Java 业务服务
+
+| 模块 | 职责 |
+|---|---|
+| `session` | 会话、消息、状态 |
+| `intent` | 意图识别（规则 + 便宜模型） |
+| `faq` | FAQ/文档检索、引用 |
+| `ticket` | 工单抽取、校验、草稿、确认、状态流转 |
+| `handoff` | 转人工状态 |
+| `policy` | 低置信度/无法解决策略 |
+
+### 2.3 前端
+
+| 页面 | 内容 |
+|---|---|
+| 聊天页 | 消息流、流式回答、引用、工单卡片、转人工 |
+| 网关面板 | 请求列表、Trace 详情、路由原因、成本、评测对比 |
+
+## 3. 关键数据流
+
+### 3.1 FAQ 回答
+
+```text
+用户消息
+  -> Java: 意图 = faq_answer
+  -> Java: FAQ 检索 top-k
+  -> 网关: task=faq_answer, 证据摘要, 历史
+  -> 路由: 便宜模型（默认）/ 强模型（证据不足/低置信度）
+  -> 流式返回
+  -> Java: 保存消息、Trace
+```
+
+### 3.2 工单抽取
+
+```text
+用户: “我要开票，订单 A123”
+  -> Java: 意图 = ticket_create
+  -> 网关: task=ticket_extract, schema, 用户消息
+  -> 路由: 便宜模型；JSON 校验失败/缺字段 -> 强模型
+  -> 返回结构化字段 + 置信度
+  -> Java: 校验必填字段
+     - 缺字段 -> CLARIFY（追问，不建单）
+     - 完整 -> 创建 DRAFT 工单，等用户确认
+```
+
+### 3.3 低置信度 / 无法解决
+
+```text
+每轮结束计算 risk_score
+  -> 显式触发（转人工/投诉/高风险）: 立即 HANDOFF
+  -> 连续 2 轮低分 / 升级后仍无法解决: DRAFT_TICKET
+  -> 缺信息: CLARIFY
+  -> 否则: ANSWER
+```
+
+## 4. 状态模型
+
+不要用单一扁平枚举。采用五个正交区域 + 决策表。
+
+### 4.1 正交区域
+
+| 区域 | 状态 |
+|---|---|
+| Session | ACTIVE / WAITING_USER / WAITING_CONFIRM / WAITING_HUMAN / HUMAN_ACTIVE / CLOSED / REOPENED |
+| Turn | ANSWER / CLARIFY / CONFIRM / ESCALATE_MODEL / CREATE_TICKET_DRAFT / HANDOFF / REFUSE / RETRY / WAIT / END |
+| Ticket | NONE / DRAFT / PENDING_USER_CONFIRM / PENDING_HUMAN_REVIEW / SUBMITTED / IN_PROGRESS / RESOLVED / CLOSED / CANCELLED / REOPENED |
+| Handoff | NONE / REQUESTED / QUEUED / ASSIGNED / CONNECTED / ENDED / CANCELLED / TIMEOUT |
+| Stream | CONNECTING / FIRST_TOKEN / STREAMING / COMPLETED / FAILED / CANCELLED / TIMEOUT |
+
+### 4.2 单轮决策表
+
+| 条件 | 动作 | 后置状态 |
+|---|---|---|
+| 用户明确要求人工 / 高风险 | HANDOFF | Session -> WAITING_HUMAN |
+| 缺必填槽位 | CLARIFY | Session -> WAITING_USER |
+| 超范围 / 政策不允许 | REFUSE | Session -> CLOSED 或 WAITING_USER |
+| 证据充分 + 校验通过 | ANSWER | Session -> ACTIVE / CLOSED |
+| 证据不足但强模型可能解决 | ESCALATE_MODEL | Session -> ACTIVE |
+| 连续 2 轮低置信度 / 升级后仍无法解决 | CREATE_TICKET_DRAFT | Ticket -> DRAFT；Session -> WAITING_CONFIRM |
+| 上游瞬时错误 | RETRY / FALLBACK | Stream -> CONNECTING |
+| 草稿待确认 | WAIT / CONFIRM | Session -> WAITING_CONFIRM |
+| 人工已接入 | WAIT | Session -> HUMAN_ACTIVE |
+
+### 4.3 评测标签（粗粒度）
+
+`AI_RESOLVED` / `AI_CLARIFIED_RESOLVED` / `AI_ESCALATED_RESOLVED` / `TICKET_DRAFTED` / `HANDOFF` / `REFUSED` / `UNRESOLVED`。
+
+副作用标签：`ticket_created`、`handoff_triggered`、`escalated_model`。
+
+## 5. 数据模型（草案）
+
+```text
+sessions(id, user_id, status, created_at, updated_at)
+messages(id, session_id, role, content, created_at)
+tickets(id, session_id, status, fields_json, confidence, created_at, updated_at)
+ticket_events(id, ticket_id, event_type, payload_json, created_at)
+model_calls(id, request_id, attempt, provider, model, prompt_version,
+            input_tokens, output_tokens, cost, currency,
+            status, error_code, latency_ms, created_at)
+request_traces(request_id, session_id, task, route_reason, fallback_path,
+               final_model, cost, status, created_at)
+eval_runs(id, dataset_version, prompt_version, policy_version, metrics_json, created_at)
+eval_items(id, run_id, conversation_id, expected_label, actual_label, detail_json)
+prompt_versions(id, name, version, content, status, created_at)
+```
+
+## 6. API
+
+### 6.1 网关
+
+- `POST /v1/chat/completions`：OpenAI 兼容，支持 `stream=true`。
+- `GET /v1/traces/{request_id}`：Trace 详情。
+- `GET /v1/models`：模型目录与健康状态。
+- `POST /v1/eval/runs`：触发离线评测（内部/CLI 使用）。
+
+请求扩展字段（放在 `metadata`）：
+
+```json
+{
+  "metadata": {
+    "session_id": "s_123",
+    "task": "faq_answer",
+    "prompt_version": "faq-answer@3",
+    "budget_currency": "CNY",
+    "budget_limit": 0.02
+  }
+}
+```
+
+### 6.2 业务服务
+
+- `POST /api/sessions`
+- `POST /api/sessions/{id}/messages`
+- `GET /api/sessions/{id}`
+- `GET /api/tickets/{id}`
+- `POST /api/tickets/{id}/confirm`
+- `POST /api/tickets/{id}/cancel`
+- `POST /api/sessions/{id}/handoff`
+
+## 7. 路由、回退与成本
+
+### 7.1 路由特征
+
+- 任务类型：`faq_answer` / `ticket_extract` / `intent`
+- 输入长度、是否多轮、是否含附件
+- 检索证据分数、引用数量
+- 输出校验结果、模型置信度
+- 模型画像：质量、价格、P95、错误率、健康状态
+- 预算：请求预算、租户预算
+
+### 7.2 路由策略
+
+- 静态基线：任务 -> 固定模型
+- 成本优先：满足质量下限的最便宜模型
+- 升级：低置信度/校验失败 -> 强模型
+- 回退链：主模型 -> 备用 Provider -> 明确失败
+
+### 7.3 流式语义
+
+- `CONNECTING` -> `FIRST_TOKEN`：失败可回退一次；
+- `FIRST_TOKEN` 之后失败：`FAILED`，标记 `incomplete=true`，不拼接；
+- 客户端断开：`CANCELLED`，取消上游，结算已完成部分。
+
+### 7.4 成本账本
+
+- 请求开始：预留 `budget_limit`；
+- 每次尝试：记录 usage，结算实际成本；
+- 未知 usage：标记 `unknown`，进入对账任务；
+- 并发争用：原子条件更新，不足则拒绝或降级；
+- 崩溃恢复：幂等键 + 状态机，避免重复扣费。
+
+## 8. 评测架构
+
+```text
+eval/datasets/conversations/*.yaml
+        |
+        v
+eval runner -> Java 业务服务 / 网关
+        |
+        v
+结果 JSON -> scorer -> 报告（Markdown/HTML）
+        |
+        v
+CI 门禁 / 人工复核
+```
+
+详见 `docs/02-evaluation.md`。
+
+## 9. 开源组件集成
+
+| 方向 | 首选 | 用途 | 边界 |
+|---|---|---|---|
+| 语义缓存 | RedisVL `SemanticCache` | FAQ 稳定答案缓存 | 仅 FAQ；租户/知识库版本过滤；统计误命中 |
+| PII | Microsoft Presidio | 输入/输出脱敏 | 中文需自定义 recognizer |
+| 对话范围/流程 | NVIDIA NeMo Guardrails | 客服范围、高风险流程 | 不能替代权限与数据库校验 |
+| 输出契约 | Guardrails AI | JSON/schema 校验 | 不单独承担注入检测 |
+| 红队/回归 | Promptfoo、Garak | CI 安全测试 | 不是运行时拦截 |
+| 配额/限流 | 待 G 调研 | 多租户配额、限流 | 个人项目可后置 |
+
+## 10. 风险
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| 评测集自造、自调、自测 | 结论不可信 | 冻结留出集；双人标注；报告方差 |
+| 业务服务范围膨胀 | 拖回“客服系统” | 业务服务只做会话/FAQ/工单/转人工 |
+| 多语言栈维护成本 | 进度变慢 | 明确边界：Python 网关、Java 业务、TS 前端 |
+| 流式取消实现复杂 | 资源泄漏/重复计费 | 状态机 + 故障注入测试 |
+| 开源组件引入过重 | 偏离核心 | E/F/G 只做可选模块，不阻塞 MVP |
+| Provider 成本 | 实验费用 | 硬预算、便宜模型基线、缓存/限流 |
+
+## 11. 已定决策（ADR 摘要）
+
+- **ADR-001**：网关用 Python FastAPI；业务服务用 Java Spring Boot；前端用 TS。
+- **ADR-002**：不做纯网关，绑定智能客服业务；业务只是 workload，差异化在网关。
+- **ADR-003**：MVP 差异化 A+B+C，D 支撑；E/F/G 后置。
+- **ADR-004**：工单规则 B：普通对话不建单；明确业务办理建单；低置信度/无法解决建草稿工单。
+- **ADR-005**：状态用正交区域 + 决策表，不用单一扁平枚举。
