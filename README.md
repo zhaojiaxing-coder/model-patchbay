@@ -4,7 +4,7 @@
 
 > *A patchbay routes any signal to any device; Model Patchbay routes any request to the right model.*
 
-> 状态：设计阶段。先写需求与架构，再进入实现；实现范围以 `docs/00-requirements.md` 为准。
+> 状态：M1–M5 已实现（网关、SSE、评测骨架、Java 业务服务、React 前端 + 网关面板）；M6 为可选项。范围以 `docs/00-requirements.md` 为准。
 
 ## 为什么做这个
 
@@ -49,6 +49,8 @@ Provider A（便宜） / Provider B（强）
 - [M2 流式架构调研](docs/08-m2-streaming.md)
 - [M2 Review 记录](docs/09-m2-review.md)
 - [M3 评测骨架](services/gateway/eval/README.md)
+- [M5 前端与流式契约](docs/10-m5-frontend.md)
+- [前端 README](frontend/README.md)
 - [AGENTS.md](AGENTS.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md)
 

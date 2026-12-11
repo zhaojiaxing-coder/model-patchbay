@@ -41,9 +41,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(GatewayException.class)
     public ResponseEntity<ApiResponse<Void>> handleGateway(GatewayException exception) {
-        HttpStatus status = exception.getStatusCode() == 504
-                ? HttpStatus.GATEWAY_TIMEOUT
-                : HttpStatus.BAD_GATEWAY;
+        HttpStatus status = switch (exception.getStatusCode()) {
+            case 400 -> HttpStatus.BAD_REQUEST;
+            case 404 -> HttpStatus.NOT_FOUND;
+            case 504 -> HttpStatus.GATEWAY_TIMEOUT;
+            default -> HttpStatus.BAD_GATEWAY;
+        };
         return ResponseEntity.status(status)
                 .body(ApiResponse.error(exception.getCode(), exception.getMessage()));
     }
