@@ -1,0 +1,467 @@
+package com.modelpatchbay.business.application;
+
+import com.modelpatchbay.business.domain.session.*;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.modelpatchbay.business.common.FieldNames;
+import com.modelpatchbay.business.common.MetadataKeys;
+import com.modelpatchbay.business.common.RequestHash;
+import com.modelpatchbay.business.common.Values;
+import com.modelpatchbay.business.application.FaqService;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatRequest;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayMessage;
+import com.modelpatchbay.business.infrastructure.gateway.stream.GatewayStream;
+import com.modelpatchbay.business.infrastructure.gateway.stream.GatewayStreamClient;
+import com.modelpatchbay.business.infrastructure.gateway.stream.GatewayStreamEvent;
+import com.modelpatchbay.business.infrastructure.gateway.stream.GatewayStreamHandle;
+import com.modelpatchbay.business.domain.intent.Action;
+import com.modelpatchbay.business.domain.intent.IntentDecision;
+import com.modelpatchbay.business.application.IntentPolicy;
+import com.modelpatchbay.business.domain.intent.IssueType;
+import com.modelpatchbay.business.api.session.SendMessageRequest;
+import com.modelpatchbay.business.api.session.SendMessageResponse;
+import com.modelpatchbay.business.infrastructure.session.mapper.MessageMapper;
+import com.modelpatchbay.business.domain.ticket.TicketExtraction;
+import com.modelpatchbay.business.application.TicketExtractor;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+@Service
+public class StreamingSessionService {
+
+    private static final Logger log = LoggerFactory.getLogger(StreamingSessionService.class);
+
+    private final TurnService turnService;
+    private final IntentPolicy intentPolicy;
+    private final TicketExtractor ticketExtractor;
+    private final FaqService faqService;
+    private final GatewayStreamClient streamClient;
+    private final MessageMapper messageMapper;
+    private final ExecutorService executor;
+
+    public StreamingSessionService(
+            TurnService turnService,
+            IntentPolicy intentPolicy,
+            TicketExtractor ticketExtractor,
+            FaqService faqService,
+            GatewayStreamClient streamClient,
+            MessageMapper messageMapper,
+            ExecutorService executor
+    ) {
+        this.turnService = turnService;
+        this.intentPolicy = intentPolicy;
+        this.ticketExtractor = ticketExtractor;
+        this.faqService = faqService;
+        this.streamClient = streamClient;
+        this.messageMapper = messageMapper;
+        this.executor = executor;
+    }
+
+    protected SseEmitter newEmitter() {
+        return new SseEmitter(0L);
+    }
+
+    public SseEmitter stream(String sessionId, SendMessageRequest request) {
+        String idempotencyKey = request.getIdempotencyKey() == null
+                ? sessionId + ":" + request.getTurnId()
+                : request.getIdempotencyKey();
+        String requestHash = RequestHash.sha256(
+                request.getTurnId() + ":" + request.getContent()
+        );
+        TurnClaim claim = turnService.claim(
+                sessionId,
+                request.getTurnId(),
+                idempotencyKey,
+                requestHash,
+                request.getContent()
+        );
+        SseEmitter emitter = newEmitter();
+        if (claim.isReplay()) {
+            sendDone(emitter, turnService.replay(claim.getTurn()));
+            return emitter;
+        }
+
+        IntentDecision decision = intentPolicy.decide(request.getContent());
+        String businessTraceId = claim.getTurn().getBusinessTraceId();
+        if (decision.getAction() != Action.ANSWER) {
+            completeNonAnswer(
+                    sessionId, request, decision, claim, requestHash,
+                    businessTraceId, emitter
+            );
+            return emitter;
+        }
+
+        streamAnswer(sessionId, request, decision, claim, requestHash, businessTraceId, emitter);
+        return emitter;
+    }
+
+    private void completeNonAnswer(
+            String sessionId,
+            SendMessageRequest request,
+            IntentDecision decision,
+            TurnClaim claim,
+            String requestHash,
+            String businessTraceId,
+            SseEmitter emitter
+    ) {
+        Action effectiveAction = decision.getAction();
+        String reply;
+        boolean createTicket = false;
+        boolean handoff = false;
+        TicketExtraction extraction = null;
+
+        switch (decision.getAction()) {
+            case CLARIFY -> reply = clarifyText(decision);
+            case DRAFT_TICKET -> {
+                extraction = ticketExtractor.extract(
+                        request.getContent(),
+                        decision.getIssueType(),
+                        decision.getRequiredFields()
+                );
+                if (!extraction.isComplete()) {
+                    effectiveAction = Action.CLARIFY;
+                    reply = clarifyText(decision);
+                } else {
+                    createTicket = true;
+                    reply = "已为你创建草稿工单，请确认。";
+                }
+            }
+            case HANDOFF -> {
+                handoff = true;
+                reply = "已为你转接人工客服，请稍候。";
+            }
+            case REFUSE -> reply = "这个问题超出当前服务范围。";
+            default -> throw new IllegalStateException("unhandled action: " + decision.getAction());
+        }
+
+        TurnPersistCommand command = command(
+                sessionId, request, effectiveAction, decision.getIssueType(), reply,
+                null, businessTraceId, claim, createTicket, extraction, handoff
+        );
+        try {
+            TurnPersistResult result = turnService.complete(
+                    command, requestHash, claim.getTurn().getClaimToken()
+            );
+            sendDone(emitter, response(
+                    sessionId, request, effectiveAction, reply, result,
+                    businessTraceId, null
+            ));
+        } catch (RuntimeException exception) {
+            turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
+            sendError(emitter, "TURN_PERSIST_FAILED", "cannot persist turn");
+        }
+    }
+
+    private void streamAnswer(
+            String sessionId,
+            SendMessageRequest request,
+            IntentDecision decision,
+            TurnClaim claim,
+            String requestHash,
+            String businessTraceId,
+            SseEmitter emitter
+    ) {
+        AtomicBoolean terminal = new AtomicBoolean(false);
+        AtomicReference<GatewayStreamHandle> handleRef = new AtomicReference<>();
+        AtomicReference<GatewayStream> streamRef = new AtomicReference<>();
+        emitter.onCompletion(() -> closeAndFail(
+                handleRef, streamRef, terminal, sessionId, request, claim
+        ));
+        emitter.onTimeout(() -> closeAndFail(
+                handleRef, streamRef, terminal, sessionId, request, claim
+        ));
+        emitter.onError(error -> closeAndFail(
+                handleRef, streamRef, terminal, sessionId, request, claim
+        ));
+
+        executor.submit(() -> {
+            GatewayStreamHandle handle = null;
+            GatewayStream stream = null;
+            try {
+                GatewayChatRequest gatewayRequest = gatewayRequest(
+                        sessionId, request, decision
+                );
+                gatewayRequest.setStream(true);
+                handle = streamClient.open(gatewayRequest);
+                handleRef.set(handle);
+                if (terminal.get()) {
+                    return;
+                }
+                stream = handle.stream();
+                streamRef.set(stream);
+                if (terminal.get()) {
+                    return;
+                }
+
+                StringBuilder content = new StringBuilder();
+                String gatewayRequestId = null;
+                boolean sawDone = false;
+                while (stream.hasNext()) {
+                    GatewayStreamEvent event = stream.next();
+                    if ("delta".equals(event.getKind())) {
+                        if (event.getContent() != null) {
+                            content.append(event.getContent());
+                            emitter.send(SseEmitter.event()
+                                    .name("delta")
+                                    .data(Map.of("content", event.getContent())));
+                        }
+                    } else if ("done".equals(event.getKind())) {
+                        sawDone = true;
+                        gatewayRequestId = event.getRequestId();
+                        if (event.isIncomplete()) {
+                            failIncomplete(emitter, terminal, sessionId, request, claim,
+                                    content.toString(), "STREAM_INCOMPLETE");
+                        } else {
+                            completeAnswer(
+                                    emitter, terminal, sessionId, request, claim,
+                                    requestHash, businessTraceId,
+                                    content.toString(), gatewayRequestId
+                            );
+                        }
+                        break;
+                    } else if ("error".equals(event.getKind())) {
+                        sawDone = true;
+                        failIncomplete(emitter, terminal, sessionId, request, claim,
+                                content.toString(), event.getCode() == null
+                                        ? "GATEWAY_STREAM_ERROR" : event.getCode());
+                        break;
+                    }
+                }
+                if (!sawDone) {
+                    failIncomplete(emitter, terminal, sessionId, request, claim,
+                            content.toString(), "STREAM_INCOMPLETE");
+                }
+            } catch (Exception exception) {
+                if (!terminal.get()) {
+                    log.error("streaming answer failed", exception);
+                }
+                failIncomplete(emitter, terminal, sessionId, request, claim,
+                        "", "GATEWAY_STREAM_ERROR");
+            } finally {
+                if (stream != null) {
+                    stream.close();
+                }
+                if (handle != null) {
+                    handle.close();
+                }
+                streamRef.set(null);
+                handleRef.set(null);
+            }
+        });
+    }
+
+    private void completeAnswer(
+            SseEmitter emitter,
+            AtomicBoolean terminal,
+            String sessionId,
+            SendMessageRequest request,
+            TurnClaim claim,
+            String requestHash,
+            String businessTraceId,
+            String reply,
+            String gatewayRequestId
+    ) {
+        if (!terminal.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            TurnPersistCommand command = command(
+                    sessionId, request, Action.ANSWER, IssueType.FAQ.value(), reply,
+                    gatewayRequestId, businessTraceId, claim, false, null, false
+            );
+            TurnPersistResult result = turnService.complete(
+                    command, requestHash, claim.getTurn().getClaimToken()
+            );
+            sendDone(emitter, response(
+                    sessionId, request, Action.ANSWER, reply, result,
+                    businessTraceId, gatewayRequestId
+            ));
+        } catch (RuntimeException exception) {
+            turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
+            sendFailure(emitter, "TURN_PERSIST_FAILED");
+        }
+    }
+
+    private void failIncomplete(
+            SseEmitter emitter,
+            AtomicBoolean terminal,
+            String sessionId,
+            SendMessageRequest request,
+            TurnClaim claim,
+            String partial,
+            String code
+    ) {
+        if (!terminal.compareAndSet(false, true)) {
+            return;
+        }
+        turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
+        sendFailure(emitter, code);
+    }
+
+    private void sendFailure(SseEmitter emitter, String code) {
+        try {
+            emitter.send(SseEmitter.event()
+                    .name("error")
+                    .data(Map.of("code", code, "message", "stream did not complete")));
+            emitter.send(SseEmitter.event()
+                    .name("done")
+                    .data(Map.of("incomplete", true)));
+        } catch (IOException ignored) {
+            // client is gone; turn is already failed
+        } finally {
+            emitter.complete();
+        }
+    }
+
+    private void closeAndFail(
+            AtomicReference<GatewayStreamHandle> handleRef,
+            AtomicReference<GatewayStream> streamRef,
+            AtomicBoolean terminal,
+            String sessionId,
+            SendMessageRequest request,
+            TurnClaim claim
+    ) {
+        GatewayStreamHandle handle = handleRef.getAndSet(null);
+        if (handle != null) {
+            handle.cancel();
+        }
+        GatewayStream stream = streamRef.getAndSet(null);
+        if (stream != null) {
+            stream.close();
+        }
+        if (terminal.compareAndSet(false, true)) {
+            turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
+        }
+    }
+
+    private void sendDone(SseEmitter emitter, SendMessageResponse response) {
+        try {
+            emitter.send(SseEmitter.event().name("done").data(Map.of("response", response)));
+        } catch (IOException ignored) {
+            // client is gone
+        } finally {
+            emitter.complete();
+        }
+    }
+
+    private void sendError(SseEmitter emitter, String code, String message) {
+        try {
+            emitter.send(SseEmitter.event().name("error").data(Map.of(
+                    "code", code, "message", message
+            )));
+            emitter.send(SseEmitter.event().name("done").data(Map.of("incomplete", true)));
+        } catch (IOException ignored) {
+            // client is gone
+        } finally {
+            emitter.complete();
+        }
+    }
+
+    private GatewayChatRequest gatewayRequest(
+            String sessionId,
+            SendMessageRequest request,
+            IntentDecision decision
+    ) {
+        GatewayChatRequest gatewayRequest = new GatewayChatRequest();
+        List<GatewayMessage> messages = new ArrayList<>();
+        String faqContext = faqService.context(request.getContent());
+        if (!faqContext.isBlank()) {
+            messages.add(new GatewayMessage(MessageRole.SYSTEM.value(), faqContext));
+        }
+        messages.addAll(history(sessionId));
+        gatewayRequest.setMessages(messages);
+        gatewayRequest.getMetadata().put(MetadataKeys.TASK, decision.getTask());
+        gatewayRequest.getMetadata().put(MetadataKeys.SCOPE, MetadataKeys.BUSINESS_SCOPE);
+        gatewayRequest.getMetadata().put(MetadataKeys.SESSION_ID, sessionId);
+        gatewayRequest.getMetadata().put(MetadataKeys.TURN_ID, request.getTurnId());
+        gatewayRequest.getMetadata().put(MetadataKeys.MAX_OUTPUT_TOKENS, 256);
+        return gatewayRequest;
+    }
+
+    private List<GatewayMessage> history(String sessionId) {
+        List<MessageEntity> messages = messageMapper.selectList(
+                Wrappers.<MessageEntity>lambdaQuery()
+                        .eq(MessageEntity::getSessionId, sessionId)
+                        .orderByAsc(MessageEntity::getTurnId)
+                        .orderByAsc(MessageEntity::getId)
+        );
+        List<GatewayMessage> history = new ArrayList<>();
+        for (MessageEntity message : messages) {
+            history.add(new GatewayMessage(message.getRole(), message.getContent()));
+        }
+        return history;
+    }
+
+    private TurnPersistCommand command(
+            String sessionId,
+            SendMessageRequest request,
+            Action action,
+            String issueType,
+            String reply,
+            String gatewayRequestId,
+            String businessTraceId,
+            TurnClaim claim,
+            boolean createTicket,
+            TicketExtraction extraction,
+            boolean handoff
+    ) {
+        TurnPersistCommand command = new TurnPersistCommand();
+        command.setSessionId(sessionId);
+        command.setTurnId(request.getTurnId());
+        command.setUserContent(request.getContent());
+        command.setAction(action.name());
+        command.setIssueType(issueType);
+        command.setReply(reply);
+        command.setGatewayRequestId(gatewayRequestId);
+        command.setBusinessTraceId(businessTraceId);
+        command.setIdempotencyKey(claim.getTurn().getIdempotencyKey());
+        command.setCreateTicket(createTicket);
+        command.setTicketFields(extraction == null ? null : extraction.getFields());
+        command.setHandoff(handoff);
+        command.setHandoffReason("stream");
+        return command;
+    }
+
+    private SendMessageResponse response(
+            String sessionId,
+            SendMessageRequest request,
+            Action action,
+            String reply,
+            TurnPersistResult result,
+            String businessTraceId,
+            String gatewayRequestId
+    ) {
+        SendMessageResponse response = new SendMessageResponse();
+        response.setSessionId(sessionId);
+        response.setTurnId(request.getTurnId());
+        response.setAction(action.name());
+        response.setReply(reply);
+        response.setSessionStatus(result.getSessionStatus());
+        response.setTicketCount(result.getTicketCount());
+        response.setTicketId(result.getTicketId());
+        response.setTicketFields(result.getTicketFields());
+        response.setHandoffState(result.getHandoffState());
+        response.setBusinessTraceId(businessTraceId);
+        response.setGatewayRequestId(gatewayRequestId);
+        return response;
+    }
+
+    private String clarifyText(IntentDecision decision) {
+        if (decision.getRequiredFields().contains(FieldNames.ORDER_ID)) {
+            return "请提供订单号，我帮你处理。";
+        }
+        if (decision.getRequiredFields().contains(FieldNames.SUMMARY)) {
+            return "请补充具体问题和错误信息。";
+        }
+        return "请补充更多信息。";
+    }
+}

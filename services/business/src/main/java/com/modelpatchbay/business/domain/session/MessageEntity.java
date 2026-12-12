@@ -1,0 +1,24 @@
+package com.modelpatchbay.business.domain.session;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import java.time.LocalDateTime;
+import lombok.Data;
+
+@Data
+@TableName("messages")
+public class MessageEntity {
+
+    @TableId(type = IdType.INPUT)
+    private String id;
+
+    private String sessionId;
+    private Integer turnId;
+    private String role;
+    private String content;
+    private String action;
+    private String gatewayRequestId;
+    private String businessTraceId;
+    private LocalDateTime createdAt;
+}

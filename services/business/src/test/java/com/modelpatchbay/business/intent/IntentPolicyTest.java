@@ -1,5 +1,8 @@
 package com.modelpatchbay.business.intent;
 
+import com.modelpatchbay.business.application.IntentPolicy;
+import com.modelpatchbay.business.domain.intent.*;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;

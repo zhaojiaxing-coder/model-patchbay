@@ -1,0 +1,67 @@
+package com.modelpatchbay.business.application;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.modelpatchbay.business.common.MetadataKeys;
+import com.modelpatchbay.business.domain.session.MessageEntity;
+import com.modelpatchbay.business.domain.session.MessageRole;
+import com.modelpatchbay.business.api.session.SendMessageRequest;
+import com.modelpatchbay.business.domain.intent.IntentDecision;
+import com.modelpatchbay.business.infrastructure.gateway.GatewayClient;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatRequest;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatResponse;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayMessage;
+import com.modelpatchbay.business.infrastructure.session.mapper.MessageMapper;
+import java.util.ArrayList;
+import java.util.List;
+import org.springframework.stereotype.Service;
+
+/** Builds and sends the outbound gateway request for a chat turn. */
+@Service
+public class GatewayChatService {
+
+    private final MessageMapper messageMapper;
+    private final FaqService faqService;
+    private final GatewayClient gatewayClient;
+
+    public GatewayChatService(
+            MessageMapper messageMapper,
+            FaqService faqService,
+            GatewayClient gatewayClient
+    ) {
+        this.messageMapper = messageMapper;
+        this.faqService = faqService;
+        this.gatewayClient = gatewayClient;
+    }
+
+    public GatewayChatResponse chat(
+            String sessionId,
+            SendMessageRequest request,
+            IntentDecision decision,
+            String idempotencyKey
+    ) {
+        GatewayChatRequest gatewayRequest = new GatewayChatRequest();
+        gatewayRequest.setStream(false);
+        List<GatewayMessage> messages = new ArrayList<>();
+        String faqContext = faqService.context(request.getContent());
+        if (!faqContext.isBlank()) {
+            messages.add(new GatewayMessage(MessageRole.SYSTEM.value(), faqContext));
+        }
+        List<MessageEntity> history = messageMapper.selectList(
+                Wrappers.<MessageEntity>lambdaQuery()
+                        .eq(MessageEntity::getSessionId, sessionId)
+                        .orderByAsc(MessageEntity::getTurnId)
+                        .orderByAsc(MessageEntity::getId)
+        );
+        history.forEach(message -> messages.add(new GatewayMessage(
+                message.getRole(), message.getContent()
+        )));
+        gatewayRequest.setMessages(messages);
+        gatewayRequest.getMetadata().put(MetadataKeys.TASK, decision.getTask());
+        gatewayRequest.getMetadata().put(MetadataKeys.SCOPE, MetadataKeys.BUSINESS_SCOPE);
+        gatewayRequest.getMetadata().put(MetadataKeys.SESSION_ID, sessionId);
+        gatewayRequest.getMetadata().put(MetadataKeys.TURN_ID, request.getTurnId());
+        gatewayRequest.getMetadata().put(MetadataKeys.IDEMPOTENCY_KEY, idempotencyKey);
+        gatewayRequest.getMetadata().put(MetadataKeys.MAX_OUTPUT_TOKENS, 256);
+        return gatewayClient.chat(gatewayRequest);
+    }
+}

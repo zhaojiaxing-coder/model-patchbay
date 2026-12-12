@@ -1,5 +1,9 @@
 package com.modelpatchbay.business.session;
 
+import com.modelpatchbay.business.application.StreamingSessionService;
+import com.modelpatchbay.business.application.TurnService;
+import com.modelpatchbay.business.domain.session.*;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -11,16 +15,16 @@ import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.modelpatchbay.business.faq.FaqService;
-import com.modelpatchbay.business.gateway.GatewayException;
-import com.modelpatchbay.business.gateway.api.GatewayChatRequest;
-import com.modelpatchbay.business.gateway.stream.GatewayStream;
-import com.modelpatchbay.business.gateway.stream.GatewayStreamClient;
-import com.modelpatchbay.business.gateway.stream.GatewayStreamHandle;
-import com.modelpatchbay.business.intent.IntentPolicy;
-import com.modelpatchbay.business.session.api.SendMessageRequest;
-import com.modelpatchbay.business.session.mapper.MessageMapper;
-import com.modelpatchbay.business.ticket.TicketExtractor;
+import com.modelpatchbay.business.application.FaqService;
+import com.modelpatchbay.business.infrastructure.gateway.GatewayException;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatRequest;
+import com.modelpatchbay.business.infrastructure.gateway.stream.GatewayStream;
+import com.modelpatchbay.business.infrastructure.gateway.stream.GatewayStreamClient;
+import com.modelpatchbay.business.infrastructure.gateway.stream.GatewayStreamHandle;
+import com.modelpatchbay.business.application.IntentPolicy;
+import com.modelpatchbay.business.api.session.SendMessageRequest;
+import com.modelpatchbay.business.infrastructure.session.mapper.MessageMapper;
+import com.modelpatchbay.business.application.TicketExtractor;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -247,7 +251,7 @@ class StreamingSessionServiceTest {
         }
 
         @Override
-        SseEmitter newEmitter() {
+        protected SseEmitter newEmitter() {
             return emitter;
         }
     }
