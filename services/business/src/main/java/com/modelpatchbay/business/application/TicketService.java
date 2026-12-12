@@ -181,14 +181,15 @@ public class TicketService {
         }
 
         LocalDateTime now = Time.now();
-        int updated = ticketMapper.update(
-                null,
-                Wrappers.<TicketEntity>lambdaUpdate()
-                        .eq(TicketEntity::getId, ticketId)
-                        .eq(TicketEntity::getStatus, TicketStatus.DRAFT.name())
-                        .set(TicketEntity::getStatus, target.name())
-                        .set(TicketEntity::getUpdatedAt, now)
-        );
+        var update = Wrappers.<TicketEntity>lambdaUpdate()
+                .eq(TicketEntity::getId, ticketId)
+                .eq(TicketEntity::getStatus, TicketStatus.DRAFT.name())
+                .set(TicketEntity::getStatus, target.name())
+                .set(TicketEntity::getUpdatedAt, now);
+        if (request != null && request.getFields() != null) {
+            update.set(TicketEntity::getFieldsJson, toJson(request.getFields()));
+        }
+        int updated = ticketMapper.update(null, update);
         if (updated != 1) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
@@ -206,7 +207,9 @@ public class TicketService {
                 TicketStatus.DRAFT.name(),
                 target.name(),
                 ticket.getSourceTurnId(),
-                Map.of("status", target.name()),
+                request != null && request.getFields() != null
+                        ? Map.of("status", target.name(), "fields", request.getFields())
+                        : Map.of("status", target.name()),
                 idempotencyKey
         );
         return get(ticketId);

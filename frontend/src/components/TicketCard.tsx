@@ -54,7 +54,7 @@ export function TicketCard({ ticketId, fields }: { ticketId: string | null; fiel
           {status === 'CONFIRMED' ? '已确认' : status === 'CANCELLED' ? '已取消' : status ?? '草稿'}
         </span>
       </div>
-      {editable && <p className="muted">可修改本地草稿。当前服务只确认工单状态，修改内容可能不会保存。</p>}
+      {editable && <p className="muted">可修改草稿，确认时会一起保存字段。</p>}
       <dl>
         {Object.entries(result?.fields ?? draft).map(([key, value]) => {
           const hasLabel = Object.hasOwn(fieldLabels, key)
