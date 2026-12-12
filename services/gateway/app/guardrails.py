@@ -12,26 +12,53 @@ _TOKEN = re.compile(r"\d+|[^\d\s\u2010-\u2015\u2212\ufe63\uff0d-]+")
 
 
 def contains_payment_card(messages: Iterable[ChatMessage]) -> bool:
-    """Check all contiguous sequences of whole groups, including across roles."""
-    candidates: list[str] = []
+    """Check complete digit runs, including runs split across messages."""
+    groups: list[str] = []
+    overflow = False
+
+    def flush() -> bool:
+        if overflow or not groups:
+            return False
+        total = sum(len(group) for group in groups)
+        if total <= _MAX_DIGITS:
+            return total >= _MIN_DIGITS and _passes_luhn("".join(groups))
+        # Treat a uniform 4-digit run over 19 digits as one long identifier;
+        # do not truncate it into a plausible 16-digit card prefix.
+        if all(len(group) == 4 for group in groups):
+            return False
+        for start in range(len(groups)):
+            candidate = ""
+            for group in groups[start:]:
+                candidate += group
+                if len(candidate) > _MAX_DIGITS:
+                    break
+                if len(candidate) >= _MIN_DIGITS and _passes_luhn(candidate):
+                    return True
+        return False
+
     for message in messages:
+        # A huge run cannot be a split card. Start a new candidate at the next
+        # message, while shorter runs remain carryable across message edges.
+        if overflow:
+            groups.clear()
+            overflow = False
         for match in _TOKEN.finditer(message.content):
-            size = match.end() - match.start()
-            if size > _MAX_DIGITS or not message.content[match.start()].isdecimal():
-                candidates.clear()
+            if not message.content[match.start()].isdecimal():
+                if flush():
+                    return True
+                groups.clear()
+                overflow = False
                 continue
 
-            # Keep each possible group start so a neighbouring number cannot
-            # swallow a card. At most 19 starts survive, even for single digits.
             group = match.group()
-            candidates = [
-                prefix + group for prefix in candidates if len(prefix) + size <= _MAX_DIGITS
-            ]
-            candidates.append(group)
-            for digits in candidates:
-                if len(digits) >= _MIN_DIGITS and _passes_luhn(digits):
-                    return True
-    return False
+            if overflow:
+                continue
+            if len(group) > _MAX_DIGITS:
+                groups.clear()
+                overflow = True
+                continue
+            groups.append(group)
+    return flush()
 
 
 def _passes_luhn(digits: str) -> bool:

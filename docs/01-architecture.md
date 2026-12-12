@@ -175,7 +175,7 @@ prompt_versions(id, name, version, content, status, created_at)
 ### 6.1 网关
 
 - `POST /v1/chat/completions`：OpenAI 兼容，支持 `stream=true`。
-  - M6-A 在幂等认领、预留和建立 SSE 前检查 `messages[].content`。命中返回 HTTP 422 和 `{"detail":"guardrail_payment_card"}`，响应头 `X-Request-ID` 可查同状态的零成本 Trace。未路由时 provider、model 为空，不记录消息内容。
+  - M6-A 在 scope 校验后、幂等认领/预留和建立 SSE 前检查 `messages[].content`。命中返回 HTTP 422 和 `{"detail":"guardrail_payment_card"}`，响应头 `X-Request-ID` 可查同状态的零成本 Trace。Trace 元数据只保留截断且去除 NUL 的标识字段；未路由时 provider、model 为空，不记录消息内容。
 - `GET /v1/traces/{request_id}`：Trace 详情。
 - `GET /v1/models`：模型目录与健康状态。
 - `POST /v1/eval/runs`：触发离线评测（内部/CLI 使用）。
