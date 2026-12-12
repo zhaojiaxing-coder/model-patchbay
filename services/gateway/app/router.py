@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from .enums import Task, Tier
+
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -18,27 +20,27 @@ class Route:
 
 
 TASK_TO_TIER = {
-    "faq_answer": "cheap",
-    "ticket_extract": "strong",
-    "intent": "cheap",
+    Task.FAQ_ANSWER: Tier.CHEAP,
+    Task.TICKET_EXTRACT: Tier.STRONG,
+    Task.INTENT: Tier.CHEAP,
 }
 
 
 def build_catalog() -> dict[str, ModelConfig]:
     return {
-        "cheap": ModelConfig(
-            tier="cheap",
+        Tier.CHEAP: ModelConfig(
+            tier=Tier.CHEAP,
             model=os.getenv("GATEWAY_CHEAP_MODEL", "fake-cheap"),
         ),
-        "strong": ModelConfig(
-            tier="strong",
+        Tier.STRONG: ModelConfig(
+            tier=Tier.STRONG,
             model=os.getenv("GATEWAY_STRONG_MODEL", "fake-strong"),
         ),
     }
 
 
 def route(task: str, catalog: dict[str, ModelConfig]) -> Route:
-    tier = TASK_TO_TIER.get(task, "cheap")
+    tier = TASK_TO_TIER.get(task, Tier.CHEAP)
     config = catalog[tier]
     return Route(
         provider=tier,
@@ -48,8 +50,8 @@ def route(task: str, catalog: dict[str, ModelConfig]) -> Route:
 
 
 def fallback_route(task: str, catalog: dict[str, ModelConfig]) -> Route:
-    tier = TASK_TO_TIER.get(task, "cheap")
-    other = "strong" if tier == "cheap" else "cheap"
+    tier = TASK_TO_TIER.get(task, Tier.CHEAP)
+    other = Tier.STRONG if tier == Tier.CHEAP else Tier.CHEAP
     config = catalog[other]
     return Route(
         provider=other,

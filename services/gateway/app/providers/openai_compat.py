@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 
+from ..enums import UsageSource
 from ..schemas import ChatMessage
 from .base import ProviderError, ProviderResult, StreamEvent
 
@@ -79,7 +80,7 @@ class OpenAICompatibleProvider:
                 model=result_model,
                 prompt_tokens=0,
                 completion_tokens=0,
-                usage_source="unknown",
+                usage_source=UsageSource.UNKNOWN,
             )
 
         try:
@@ -93,7 +94,7 @@ class OpenAICompatibleProvider:
                 model=result_model,
                 prompt_tokens=0,
                 completion_tokens=0,
-                usage_source="unknown",
+                usage_source=UsageSource.UNKNOWN,
             )
 
         return ProviderResult(
@@ -101,7 +102,7 @@ class OpenAICompatibleProvider:
             model=result_model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            usage_source="provider",
+            usage_source=UsageSource.PROVIDER,
         )
 
     async def stream(
@@ -221,13 +222,13 @@ class OpenAICompatibleProvider:
                 finish_reason=finish_reason,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
-                usage_source="provider",
+                usage_source=UsageSource.PROVIDER,
                 incomplete=not saw_done,
             )
         else:
             yield StreamEvent(
                 kind="done",
                 finish_reason=finish_reason,
-                usage_source="unknown",
+                usage_source=UsageSource.UNKNOWN,
                 incomplete=not saw_done,
             )

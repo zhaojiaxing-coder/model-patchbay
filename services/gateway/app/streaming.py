@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
 
+from .enums import Tier, TraceStatus, UsageSource
 from .ledger import Ledger, LedgerError
 from .money import as_float
 from .pricing import Price, cost_micros, estimate_prompt_tokens, max_cost_micros, price_for
@@ -64,7 +65,7 @@ class StreamingChat:
         self.prompt_version = prompt_version
         self.max_output_tokens = max_output_tokens
         self.currency = currency
-        self.force_tier = force_tier if force_tier in ("cheap", "strong") else None
+        self.force_tier = force_tier if force_tier in (Tier.CHEAP, Tier.STRONG) else None
 
         self.request_id = f"req_{uuid4().hex}"
         self.state = "PRE_CONTENT"
@@ -74,7 +75,7 @@ class StreamingChat:
         self.fallback_used = False
         self.route_reason = ""
         self.finish_reason: str | None = None
-        self.usage_source = "unknown"
+        self.usage_source = UsageSource.UNKNOWN
         self.actual_micros = 0
         self.overage_micros = 0
         self.closed = False
@@ -168,14 +169,14 @@ class StreamingChat:
             # contract: cleanup once, then exactly one error + done pair.
             target = self.current or plan
             if not self.closed:
-                await self._start_cleanup(target, status="internal_error")
+                await self._start_cleanup(target, status=TraceStatus.INTERNAL_ERROR)
             if not self.terminal_sent:
                 self.terminal_sent = True
-                yield self._error("internal_error", str(exc))
-                yield self._done_incomplete("internal_error")
+                yield self._error(TraceStatus.INTERNAL_ERROR, str(exc))
+                yield self._done_incomplete(TraceStatus.INTERNAL_ERROR)
         finally:
             if not self.closed:
-                await self._start_cleanup(self.current or plan, status="cancelled")
+                await self._start_cleanup(self.current or plan, status=TraceStatus.CANCELLED)
 
     # -- ledger ---------------------------------------------------------
 
@@ -252,8 +253,12 @@ class StreamingChat:
         self.finish_reason = event.finish_reason
         self.usage_source = event.usage_source
 
-        if event.usage_source == "unknown":
-            status = "incomplete_unknown_usage" if event.incomplete else "ok_unknown_usage"
+        if event.usage_source == UsageSource.UNKNOWN:
+            status = (
+                TraceStatus.INCOMPLETE_UNKNOWN_USAGE
+                if event.incomplete
+                else TraceStatus.OK_UNKNOWN_USAGE
+            )
             await self._mark_unknown(
                 plan,
                 trace=self._trace_kwargs(
@@ -274,7 +279,7 @@ class StreamingChat:
             usage_source=event.usage_source,
             trace=self._trace_kwargs(
                 plan,
-                "ok_incomplete" if event.incomplete else "ok",
+                TraceStatus.OK_INCOMPLETE if event.incomplete else TraceStatus.OK,
                 actual_micros,
                 incomplete=event.incomplete,
             ),
@@ -286,7 +291,11 @@ class StreamingChat:
     async def _incomplete(self, plan: AttemptPlan, reason: str) -> None:
         if self.closed:
             return
-        status = "provider_error" if reason == "upstream_error" else "ok_incomplete"
+        status = (
+            TraceStatus.PROVIDER_ERROR
+            if reason == "upstream_error"
+            else TraceStatus.OK_INCOMPLETE
+        )
         await self._mark_unknown(
             plan,
             trace=self._trace_kwargs(plan, status, 0, incomplete=True),
@@ -296,10 +305,10 @@ class StreamingChat:
     async def _cancel(self, plan: AttemptPlan) -> None:
         if self.closed:
             return
-        await self._start_cleanup(plan, status="cancelled")
+        await self._start_cleanup(plan, status=TraceStatus.CANCELLED)
 
     async def _cleanup_after_disconnect(
-        self, plan: AttemptPlan, *, status: str = "cancelled"
+        self, plan: AttemptPlan, *, status: str = TraceStatus.CANCELLED
     ) -> None:
         # Wait for an already-started reserve/settle thread before marking
         # UNKNOWN, otherwise the cleanup can race the insert and leak RESERVED.
@@ -363,7 +372,7 @@ class StreamingChat:
 
     def _done(self, plan: AttemptPlan, event: StreamEvent) -> str:
         usage = None
-        if event.usage_source == "provider":
+        if event.usage_source == UsageSource.PROVIDER:
             usage = {
                 "prompt_tokens": event.prompt_tokens,
                 "completion_tokens": event.completion_tokens,
@@ -391,7 +400,7 @@ class StreamingChat:
                 "request_id": self.request_id,
                 "finish_reason": None,
                 "incomplete": True,
-                "usage_source": "unknown",
+                "usage_source": UsageSource.UNKNOWN,
                 "usage": None,
                 "cost": 0,
                 "overage": 0,

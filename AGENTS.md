@@ -23,9 +23,8 @@ Model Patchbay 是面向智能客服的 LLM 网关：
 
 ## 2. 当前状态
 
-- **M1 已完成**：非流式 `/v1/chat/completions`、Provider 适配、静态路由、PostgreSQL 账本、Trace、pytest。
-- **M2 进行中/下一步**：SSE 流式、首 token 前回退、半途断流、客户端取消、故障注入。
-- **未开始**：Java 业务服务、评测集、前端、语义缓存/Guardrail/配额。
+- **M1–M5 已完成**：网关统一接口与 Provider 适配、静态路由、PostgreSQL 账本、Trace、SSE 流式故障语义、评测闭环、Java 业务服务和 React 前端均已实现。
+- 当前工作聚焦于结构维护、协议值收敛和验证，不在本轮扩展新功能或后续里程碑。
 
 不要在本轮任务里顺手实现后续里程碑；不要扩大范围。
 
