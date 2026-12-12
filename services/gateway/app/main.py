@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
@@ -7,6 +8,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
+from psycopg import Error as DatabaseError
 from starlette.concurrency import run_in_threadpool
 
 from .config import settings
@@ -150,23 +152,31 @@ def create_app(
         if await run_in_threadpool(contains_payment_card, request.messages):
             request_id = f"req_{uuid4().hex}"
             status = TraceStatus.GUARDRAIL_PAYMENT_CARD
-            await run_in_threadpool(
-                app.state.ledger.save_trace,
-                request_id=request_id,
-                session_id=_trace_text(request.metadata.get("session_id")),
-                task=_trace_text(task),
-                route_reason=status,
-                provider=None,
-                model=None,
-                prompt_version=_trace_text(prompt_version),
-                status=status,
-                total_cost_micros=0,
-                currency=settings.currency,
-                latency_ms=int((time.perf_counter() - checked_at) * 1000),
-            )
-            raise HTTPException(
-                status_code=422, detail=status, headers={"X-Request-ID": request_id}
-            )
+            headers = {}
+            try:
+                await run_in_threadpool(
+                    app.state.ledger.save_trace,
+                    request_id=request_id,
+                    session_id=_trace_text(request.metadata.get("session_id")),
+                    task=_trace_text(task),
+                    route_reason=status,
+                    provider=None,
+                    model=None,
+                    prompt_version=_trace_text(prompt_version),
+                    status=status,
+                    total_cost_micros=0,
+                    currency=settings.currency,
+                    latency_ms=int((time.perf_counter() - checked_at) * 1000),
+                )
+                headers["X-Request-ID"] = request_id
+            except (DatabaseError, UnicodeError) as exc:
+                # The rejection does not depend on audit storage being available.
+                logging.getLogger(__name__).error(
+                    "guardrail trace write failed request_id=%s error_type=%s",
+                    request_id,
+                    type(exc).__name__,
+                )
+            raise HTTPException(status_code=422, detail=status, headers=headers)
 
         if request.stream:
             chat = StreamingChat(
@@ -399,4 +409,7 @@ def _optional_str(value: object) -> str | None:
 def _trace_text(value: object, *, max_length: int = 256) -> str | None:
     if value is None:
         return None
-    return str(value).replace("\x00", "\ufffd")[:max_length]
+    text = str(value).replace("\x00", "\ufffd")
+    if contains_payment_card([ChatMessage(role="user", content=text)]):
+        return None
+    return text[:max_length]
