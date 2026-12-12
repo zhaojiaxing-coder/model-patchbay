@@ -1,10 +1,12 @@
 # Model Patchbay
 
+[后端代码结构与依赖约束](docs/15-code-structure.md)
+
 **模型配线板** — 面向智能客服的评测驱动 LLM 网关：**评测驱动路由、流式故障降级、调用成本对账**。
 
 > *A patchbay routes any signal to any device; Model Patchbay routes any request to the right model.*
 
-> 状态：M1–M5 已实现（网关、SSE、评测骨架、Java 业务服务、React 前端 + 网关面板）；M6 为可选项。范围以 `docs/00-requirements.md` 为准。
+> 当前实现覆盖 M1–M5、M6-A 银行卡号出站检查、M7–M9 FAQ 检索、来源快照与无资料恢复。阅读后端从 [代码架构与源码导航](docs/01-architecture.md) 开始。验收范围见 [需求规格](docs/00-requirements.md)。
 
 ## 为什么做这个
 
@@ -22,19 +24,19 @@
 ```text
 TS 前端（聊天页 + 网关面板）
         |
-Java 业务服务（会话、FAQ、工单、低置信度策略）
+Java 业务服务（会话、Lucene FAQ、工单、无资料追问和转人工）
         |
 Python FastAPI 网关（路由、流式、回退、成本、Trace、评测）
         |
 Provider A（便宜） / Provider B（强）
 ```
 
-## 核心差异化
+## 现有能力与评测目标
 
-- **A. 评测驱动路由**：用真实+主流客服场景的分层对话集（初始估计约 80 段，按覆盖与统计功效定），对比全便宜、全强、规则路由，输出成本-质量帕累托。
-- **B. 流式故障语义**：首 token 前可回退；半途断流显式标记不完整；客户端取消传导到上游。
-- **C. 调用成本对账**：预算预留、结算、异常用量、按请求归因。
-- **D. Prompt 版本 + 评测门禁**：Prompt 变更必须过评测，支撑 A 的闭环。
+- **路由与评测**　在线按任务静态路由，离线评测可对照固定档位与规则策略。现有样本用于探索，生产质量与成本收益仍待验证。
+- **流式故障语义**　首 token 前可回退；半途断流显式标记不完整；客户端取消传导到上游。
+- **调用成本对账**　预算预留、结算、异常用量、按请求归因。
+- **Prompt 版本**　Trace 记录版本。完整的评测门禁仍是设计目标。
 
 ## 文档
 
@@ -50,6 +52,9 @@ Provider A（便宜） / Provider B（强）
 - [M2 Review 记录](docs/09-m2-review.md)
 - [M3 评测骨架](services/gateway/eval/README.md)
 - [M5 前端与流式契约](docs/10-m5-frontend.md)
+- [M7 FAQ 来源快照](docs/11-m7-faq-evidence.md)
+- [M8 全文检索](docs/13-m8-fulltext.md)
+- [M9 无证据决策和恢复](docs/14-m9-evidence-policy.md)
 - [前端 README](frontend/README.md)
 - [AGENTS.md](AGENTS.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md)

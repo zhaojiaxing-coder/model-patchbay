@@ -45,9 +45,9 @@ severity: P0        # P0 / P1 / P2
 title: 结算金额可超过预留
 trigger: 供应商返回 usage 大于预留上界
 evidence:
-  - file: services/gateway/app/ledger.py
-    line: 252
-    code: "spent_micros = spent_micros + actual_micros"
+  - file: services/gateway/app/ledger/store.py
+    line: 294
+    code: "spent_micros = spent_micros + %s"
 impact: 预算被击穿为负，后续请求持续 402
 existing_tests: 无
 missing_tests:

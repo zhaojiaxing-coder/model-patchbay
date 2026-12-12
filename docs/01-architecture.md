@@ -1,174 +1,97 @@
-# Model Patchbay 架构设计 v1.0
+# Model Patchbay 代码架构
 
-> 状态：v1.0。与 `docs/00-requirements.md` 配套；已合并 2026-12-11 的三份技术评审。
-> 框架/库版本不作为约束；以接口、边界、验收断言为准。
-
-## 0. 评审后关键变更
-
-- 状态机简化：MVP 每个区域 3–5 个状态，完整状态图后置。
-- 流式语义前置：明确 SSE 提交点、终帧、取消与结算的单一终态。
-- 成本账本前置：每次出站前划拨费用上界，按 `attempt_id` 幂等结算。
-- Trace 串联 `turn_id → request_id → attempt_id → provider_request_id`。
-- 路由区分调用前信号与调用后信号；流式提交后只能在下一轮升级。
-- 里程碑改为 M1 网关 → M2 流式 → M3 评测 → M4 业务 → M5 前端。
+> 本文按 M9 之后的运行代码组织。需求与验收见 [需求规格](00-requirements.md)。第 1–6 节描述现有实现，第 7–12 节保留设计目标和取舍，超出当前实现的部分已标注。
 
 ## 1. 系统上下文
 
-```text
-客户
-  |
-  v
-TS 前端（聊天页 / 工单卡片 / 网关面板）
-  |
-  v
-Java 业务服务（Spring Boot）
-  |  - 会话、消息
-  |  - 意图识别
-  |  - FAQ 检索
-  |  - 工单抽取与状态机
-  |  - 低置信度策略
-  v
-Python FastAPI 网关
-  |  - 统一 API / SSE
-  |  - Provider 适配
-  |  - 路由 / 回退 / 熔断
-  |  - 成本账本
-  |  - Trace
-  |  - 评测与 Prompt 版本
-  v
-Provider A（便宜） / Provider B（强）
+```mermaid
+flowchart TD
+    UI[React 聊天页与网关面板] -->|HTTP / SSE| Java[Spring Boot 业务服务]
+    Java -->|认领、完成、重放| DB[(业务 PostgreSQL)]
+    Java -->|仅 FAQ 候选| FAQ[本地 Lucene 索引]
+    Java -->|有资料的回答或查询 Trace| GW[FastAPI 网关]
+    GW -->|预留、结算、幂等、Trace| Ledger[(账本 PostgreSQL)]
+    GW -->|逐次预留成功后| Model[Provider 适配器]
 ```
 
-**职责边界**
+Java 决定一次对话该做什么。Python 决定一次模型调用如何路由、计费和结束。前端经 Java 的 `/api/traces/{requestId}` 查询网关，只保留最近请求 ID。业务库与账本库各自提交，跨服务没有分布式事务。评测工具另有离线入口，见第 8 节。
 
-- Java 服务决定“业务上要不要建单/转人工”；网关不承载业务规则。
-- 网关决定“用哪个模型、怎么失败、花多少钱”；Java 服务不直接调用 Provider。
-- 前端只消费 Java 服务的接口；网关面板按需直连网关只读接口。
+## 2. 从需求定位代码
 
-## 2. 组件
+包目录、依赖方向、接口取舍与自动检查见[后端代码结构](15-code-structure.md)。
 
 ### 2.1 Python 网关
 
-| 模块 | 职责 |
-|---|---|
-| `api` | OpenAI 兼容接口、SSE、鉴权、请求校验 |
-| `providers` | Provider Adapter：鉴权、请求/响应归一化、usage 解析 |
-| `router` | 任务分类、特征提取、模型选择、路由原因 |
-| `resilience` | 超时、重试预算、熔断、fallback 链 |
-| `streaming` | SSE 状态机、首 token 边界、取消传播 |
-| `ledger` | 预算预留、结算、未知用量、成本归因 |
-| `trace` | 请求级 Trace、指标 |
-| `eval` | 评测集回放、指标计算、报告 |
-| `prompts` | Prompt 版本、门禁、灰度（后续） |
-| `integrations` | 语义缓存、Guardrail、配额（可选） |
+| 要改什么 | 先读哪里 | 需要保持的边界 |
+|---|---|---|
+| HTTP 路由与错误响应 | [main.py](../services/gateway/app/main.py)、[schemas.py](../services/gateway/app/schemas.py) | 装配依赖、启动恢复、普通 JSON 或 SSE 响应 |
+| 请求准入 | [checks.py](../services/gateway/app/admission/checks.py)、[guardrails.py](../services/gateway/app/admission/guardrails.py) | 先校验参数与 scope，再检查完整消息。拒绝发生在认领、预留和建立 SSE 之前 |
+| 选模型和计算预留 | [attempts.py](../services/gateway/app/routing/attempts.py)、[router.py](../services/gateway/app/routing/router.py)、[pricing.py](../services/gateway/app/routing/pricing.py) | 两种协议共用 AttemptPlanner。计算计划不执行扣款，第二次调用单独预留 |
+| 普通调用 | [completion.py](../services/gateway/app/execution/completion.py) | 同 scope 同键先查重放。成功后保存响应，Provider 报错时释放并记录失败 |
+| 流式调用 | [engine.py](../services/gateway/app/execution/streaming/engine.py) | 首段可见内容前可回退一次。[frames.py](../services/gateway/app/execution/streaming/frames.py) 编码 SSE，[io.py](../services/gateway/app/execution/streaming/io.py) 让取消清理等待进行中的账本操作 |
+| 账本、Trace、幂等 | [store.py](../services/gateway/app/ledger/store.py) | 事务由 Ledger 管理。[schema.py](../services/gateway/app/ledger/schema.py) 定义表，[traces.py](../services/gateway/app/ledger/traces.py) 与 [idempotency.py](../services/gateway/app/ledger/idempotency.py) 共用调用方的写连接 |
+| 对接上游 | [providers/base.py](../services/gateway/app/providers/base.py)、[openai_compat.py](../services/gateway/app/providers/openai_compat.py) | 归一化普通结果、增量、结束信号和错误。未配置的档位使用 FakeProvider |
 
 ### 2.2 Java 业务服务
 
-| 模块 | 职责 |
-|---|---|
-| `session` | 会话、消息、状态 |
-| `intent` | 意图识别（规则 + 便宜模型） |
-| `faq` | FAQ/文档检索、引用 |
-| `ticket` | 工单抽取、校验、草稿、确认、状态流转 |
-| `handoff` | 转人工状态 |
-| `policy` | 低置信度/无法解决策略 |
-
-### 2.3 前端
-
-| 页面 | 内容 |
-|---|---|
-| 聊天页 | 消息流、流式回答、引用、工单卡片、转人工 |
-| 网关面板 | 请求列表、Trace 详情、路由原因、成本、评测对比 |
-
-## 3. 关键数据流
-
-### 3.1 FAQ 回答
-
-```text
-用户消息
-  -> Java: 意图 = faq_answer
-  -> Java: FAQ 检索 top-k
-  -> 网关: task=faq_answer, 证据摘要, 历史
-  -> 路由: 便宜模型（默认）/ 强模型（证据不足/低置信度）
-  -> 流式返回
-  -> Java: 保存消息、Trace
-```
-
-### 3.2 工单抽取
-
-```text
-用户: “我要开票，订单 A123”
-  -> Java: 意图 = ticket_create
-  -> 网关: task=ticket_extract, schema, 用户消息
-  -> 路由: 便宜模型；JSON 校验失败/缺字段 -> 强模型
-  -> 返回结构化字段 + 置信度
-  -> Java: 校验必填字段
-     - 缺字段 -> CLARIFY（追问，不建单）
-     - 完整 -> 创建 DRAFT 工单，等用户确认
-```
-
-### 3.3 低置信度 / 无法解决
-
-```text
-每轮结束计算 risk_score
-  -> 显式触发（转人工/投诉/高风险）: 立即 HANDOFF
-  -> 连续 2 轮低分 / 升级后仍无法解决: DRAFT_TICKET
-  -> 缺信息: CLARIFY
-  -> 否则: ANSWER
-```
-
-## 4. 状态模型
-
-不要用单一扁平枚举。采用五个正交区域 + 决策表。
-
-### 4.1 正交区域（MVP 最小集）
-
-| 区域 | MVP 状态 | 说明 |
+| 要改什么 | 先读哪里 | 需要保持的边界 |
 |---|---|---|
-| Session | ACTIVE / WAITING_USER / WAITING_HUMAN / CLOSED | 会话阶段 |
-| Turn | ANSWER / CLARIFY / ESCALATE / TICKET_DRAFT / HANDOFF / REFUSE | 单轮决策 |
-| Ticket | NONE / DRAFT / CONFIRMED / CLOSED | 工单生命周期 |
-| Handoff | NONE / REQUESTED / CONNECTED / ENDED | 转人工生命周期 |
-| Stream | CONNECTING / STREAMING / COMPLETED / FAILED / CANCELLED | 网关流式请求 |
+| 消息入口 | [SessionController](../services/business/src/main/java/com/modelpatchbay/business/conversation/web/SessionController.java)、[ChatTurnService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/ChatTurnService.java)、[StreamingSessionService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/StreamingSessionService.java) | 普通返回值、SSE 增量与取消各有适配，业务决策共享 |
+| 选动作、生成本地回复 | [TurnWorkflow](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnWorkflow.java)、[IntentPolicy](../services/business/src/main/java/com/modelpatchbay/business/intent/IntentPolicy.java)、[TicketExtractor](../services/business/src/main/java/com/modelpatchbay/business/ticket/model/TicketExtractor.java) | Local 带待保存命令，Answer 带本轮证据。只有 Answer 走模型 |
+| FAQ 与无命中策略 | [FaqService](../services/business/src/main/java/com/modelpatchbay/business/faq/FaqService.java)、[FaqEvidencePolicy](../services/business/src/main/java/com/modelpatchbay/business/faq/model/FaqEvidencePolicy.java)、[LuceneFaqIndex](../services/business/src/main/java/com/modelpatchbay/business/faq/search/LuceneFaqIndex.java) | 一次检索同时提供 Prompt 与来源快照。BM25 分数仅用于排序 |
+| 出站请求 | [GatewayChatService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/GatewayChatService.java)、[GatewayHistory](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/GatewayHistory.java) | 两种协议共用历史、证据和 metadata。只有普通请求附带网关幂等键 |
+| 事务与恢复 | [TurnService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnService.java)、[SessionService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/SessionService.java) | [TurnClaims](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnClaims.java) 处理认领、重试和过期接管。首次返回、重放、轮次查询使用同一响应快照 |
+| 工单与转人工 | [TicketService](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketService.java)、[HandoffService](../services/business/src/main/java/com/modelpatchbay/business/handoff/HandoffService.java) | 创建草稿或转人工与完成轮次一起提交。确认时由 [TicketFieldPolicy](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketFieldPolicy.java) 校验合并，确认和取消均由 [TicketAudit](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketAudit.java) 校验重放并记录事件 |
 
-> 完整状态（QUEUED、ASSIGNED、REOPENED、TIMEOUT 等）在后续迭代补；MVP 不做无人消费的状态。
+## 3. 一条消息如何执行
 
-### 4.2 单轮决策表
+1. **认领**。两个消息入口调用 `TurnWorkflow.claim`，统一计算默认幂等键。操作摘要由 [TurnIdentity](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnIdentity.java) 生成。第一笔事务由 `TurnService.claim` 锁定会话，检查轮次和重试资格，写入用户消息和认领令牌。已完成的同轮请求直接重放，跳过检索和调用。
+2. **决策**。事务结束后，`TurnWorkflow.plan` 先应用业务规则。只有 ANSWER 候选检索 FAQ。空结果触发本地追问或转人工，其他本地动作包括缺字段追问、草稿工单和拒答。
+3. **调用**。有证据时，`GatewayChatService` 组装系统资料和经过处理的历史。网关准入后，普通请求在同一事务认领幂等键并预留，流式请求直接准备首个尝试。两条路径逐次预留成功后才允许出站。
+4. **完成**。本地动作直接完成，普通回答等待网关响应，流式回答等待成功终帧。第二笔事务校验 PROCESSING、请求哈希、认领令牌，并写入助手消息、会话状态、业务副作用与 `turns.response_json`。事务返回的 `SendMessageResponse` 用作 HTTP 的 `data` 或 SSE 的 `done.response`。
+5. **恢复**。上游失败走带令牌的失败更新。连接断开时数据库可能已经提交，客户端通过只读轮次接口确认终态。显式转人工与普通消息的 v2 摘要包含不同的操作类型。识别旧摘要时还要核对原用户消息，避免把正文为 `handoff:abc` 的普通消息与原因是 `abc` 的转人工混淆。显式转人工从完成快照投影累计工单数，普通消息仅记录本轮工单数。旧快照保持原值。
 
-| 条件 | 动作 | 后置状态 |
+**示例**　“电子发票下载在哪里”命中资料时走网关。“订单 FS123456 申请退款”直接提取工单字段。“星际旅行办理咨询”连续两轮无资料时先追问再转人工，均不产生模型调用。
+
+### 如何验证两个入口仍然一致
+
+- [GuardrailRecoveryTest](../services/business/src/test/java/com/modelpatchbay/business/conversation/GuardrailRecoveryTest.java) 的 `crossProtocolReplayPreservesTheCommittedTurnAndSideEffects` 交替使用普通和流式接口，把五种动作的首次响应、另一协议的重放与轮次查询逐一对照数据库快照，并检查工单、转人工和出站次数。
+- [test_streaming.py](../services/gateway/tests/test_streaming.py) 的 `test_both_transports_use_the_same_first_attempt_and_budget` 检查两个档位的首次路由、预留、结算和余额。[test_api.py](../services/gateway/tests/test_api.py) 验证普通调用失败释放后，同键重试和重放只结算一次。
+- 分别使用独立 PostgreSQL 测试库。Java 需要显式设置 `BUSINESS_TEST_DB_URL` 才会运行数据库集成测试。运行入口见 [业务服务](../services/business/README.md) 和 [网关](../services/gateway/README.md)。
+
+## 4. 状态和动作
+
+| 维度 | 当前值 | 含义 |
 |---|---|---|
-| 用户明确要求人工 / 高风险 | HANDOFF | Session -> WAITING_HUMAN |
-| 缺必填槽位 | CLARIFY | Session -> WAITING_USER |
-| 超范围 / 政策不允许 | REFUSE | Session -> CLOSED 或 WAITING_USER |
-| 证据充分 + 校验通过 | ANSWER | Session -> ACTIVE / CLOSED |
-| 证据不足但强模型可能解决 | ESCALATE_MODEL | Session -> ACTIVE |
-| 连续 2 轮低置信度 / 升级后仍无法解决 | CREATE_TICKET_DRAFT | Ticket -> DRAFT；Session -> WAITING_CONFIRM |
-| 上游瞬时错误 | RETRY / FALLBACK | Stream -> CONNECTING |
-| 草稿待确认 | WAIT / CONFIRM | Session -> WAITING_CONFIRM |
-| 人工已接入 | WAIT | Session -> HUMAN_ACTIVE |
+| 会话 | ACTIVE / WAITING_USER / WAITING_CONFIRM / WAITING_HUMAN / CLOSED | 等待人工或已关闭时拒绝新轮，仍可重放已完成轮 |
+| 轮次 | PROCESSING / COMPLETED / FAILED | NOT_FOUND 只出现在查询结果中 |
+| 工单 | DRAFT / CONFIRMED / CANCELLED | 确认与取消竞争同一个草稿 |
+| 转人工 | REQUESTED / CONNECTED / ENDED | 没有转人工记录时响应使用 `none` 标记 |
+| 模型尝试 | RESERVED / SETTLED / RELEASED / UNKNOWN | UNKNOWN 继续占用预算，等待对账 |
 
-### 4.3 评测标签（粗粒度）
+### 4.1 完成一轮后的会话状态
+
+| 条件 | 动作 | 会话状态 |
+|---|---|---|
+| FAQ 命中，模型成功回答 | ANSWER | ACTIVE |
+| 首次 FAQ 无资料，或业务缺必填字段 | CLARIFY | WAITING_USER |
+| 前一完成轮为无资料追问，本轮再次无资料，或用户明确要求人工 | HANDOFF | WAITING_HUMAN |
+| 工单规则命中且所需字段齐全 | DRAFT_TICKET | WAITING_CONFIRM |
+| 超范围 | REFUSE | ACTIVE |
+
+业务动作在内部使用 `Action` 枚举，写入消息和响应时使用原有字符串。建单、转人工标志直接从动作推导。普通业务追问不计入 FAQ 连续无命中。
+
+### 4.2 评测标签（设计口径）
 
 `AI_RESOLVED` / `AI_CLARIFIED_RESOLVED` / `AI_ESCALATED_RESOLVED` / `TICKET_DRAFTED` / `HANDOFF` / `REFUSED` / `UNRESOLVED`。
 
 副作用标签：`ticket_created`、`handoff_triggered`、`escalated_model`。
 
-## 5. 数据模型（草案）
+## 5. 数据模型与关联键
 
-```text
-sessions(id, user_id, status, created_at, updated_at)
-messages(id, session_id, role, content, created_at)
-tickets(id, session_id, status, fields_json, confidence, created_at, updated_at)
-ticket_events(id, ticket_id, event_type, payload_json, created_at)
-model_calls(id, request_id, attempt, provider, model, prompt_version,
-            input_tokens, output_tokens, cost, currency,
-            status, error_code, latency_ms, created_at)
-request_traces(request_id, session_id, task, route_reason, fallback_path,
-               final_model, cost, status, created_at)
-eval_runs(id, dataset_version, prompt_version, policy_version, metrics_json, created_at)
-eval_items(id, run_id, conversation_id, expected_label, actual_label, detail_json)
-prompt_versions(id, name, version, content, status, created_at)
-```
+- [业务迁移 V1–V3](../services/business/src/main/resources/db/migration) 定义会话、轮次、消息、工单、转人工与两类事件表。按 `(session_id, turn_id)` 定位轮次，`claim_token` 区分同一轮不同执行者。失败码由 V3 引入。本次整理沿用现有表结构与 JSON。
+- 网关 [Ledger](../services/gateway/app/ledger/store.py) 维护 `budgets`、`idempotency_keys`、`request_traces`、`attempts`。按 `gatewayRequestId → request_id` 找 Trace，按 `(request_id, attempt_no)` 分辨初次调用和回退。没有出站的本地动作不产生网关请求 ID。
+- 普通调用使用 `(scope, idempotency_key)` 重放。业务服务传入的键带会话与轮次信息，流式只用业务轮次重放。网关结算与 Java 完成轮次是两笔独立提交，排查断流时需要分别核对。
 
 ## 6. API
 
@@ -176,9 +99,10 @@ prompt_versions(id, name, version, content, status, created_at)
 
 - `POST /v1/chat/completions`：OpenAI 兼容，支持 `stream=true`。
   - M6-A 在 scope 校验后、幂等认领/预留和建立 SSE 前检查 `messages[].content`。命中返回 HTTP 422 和 `{"detail":"guardrail_payment_card"}`，零成本 Trace 落库成功时，响应头 `X-Request-ID` 可查同状态的记录。Trace 写入失败仍返回 422，不提供不可查询的请求 ID。Trace 元数据只保留截断且去除 NUL 的标识字段；未路由时 provider、model 为空，不记录消息内容。
+  - 普通请求同键正在执行返回 409。重启后缺少重放快照且可能已计费时返回 409、`detail=reconciliation_required` 和原 `X-Request-ID`。该 ID 用于查账，崩溃时可能尚无 Trace。
 - `GET /v1/traces/{request_id}`：Trace 详情。
-- `GET /v1/models`：模型目录与健康状态。
-- `POST /v1/eval/runs`：触发离线评测（内部/CLI 使用）。
+- `GET /v1/balance?scope=default` 查询范围内的预留、已花费与可用余额。
+- `GET /health` 检查服务。模型目录和评测触发接口尚未开放。
 
 请求扩展字段（放在 `metadata`）：
 
@@ -188,8 +112,8 @@ prompt_versions(id, name, version, content, status, created_at)
     "session_id": "s_123",
     "task": "faq_answer",
     "prompt_version": "faq-answer@3",
-    "budget_currency": "CNY",
-    "budget_limit": 0.02
+    "scope": "business",
+    "max_output_tokens": 256
   }
 }
 ```
@@ -202,6 +126,8 @@ prompt_versions(id, name, version, content, status, created_at)
 - 仅上述拦截允许修改失败轮的消息。同一 `turnId` 原文重试沿用原幂等键，改文时在同一事务内按 FAILED 状态和旧认领令牌重新认领、替换请求哈希、幂等键及用户消息。成功后同文重放，未完成前禁止发起下一轮。
 - 普通与流式业务请求共享出站历史策略。当前轮原文交给网关全角色检查，旧轮所有角色中的十进制数字确定性替换为 `*`，覆盖本地建单与历史 ANSWER 中的卡号及跨消息分组。数据库和会话 GET 保留原文，Provider 无法使用历史订单号等数字，当前轮重新提供所需数字。
 - `GET /api/sessions/{id}`
+- `GET /api/sessions/{id}/turns/{turnId}` 查询完成快照或失败码。
+- `GET /api/traces/{requestId}` 代理网关 Trace。
 - `GET /api/tickets/{id}`
 - `POST /api/tickets/{id}/confirm`
 - `POST /api/tickets/{id}/cancel`
@@ -209,7 +135,9 @@ prompt_versions(id, name, version, content, status, created_at)
 
 ## 7. 路由、回退与成本
 
-### 7.1 路由特征
+当前生产路径按任务静态选择档位，只有评测模式接受 `force_tier`。普通请求没有自动回退。下列多信号路由、总时限和供应商级对账是目标，现有服务尚未实现完整闭环。
+
+### 7.1 路由特征（目标）
 
 - 任务类型：`faq_answer` / `ticket_extract` / `intent`
 - 输入长度、是否多轮、是否含附件
@@ -218,7 +146,7 @@ prompt_versions(id, name, version, content, status, created_at)
 - 模型画像：质量、价格、P95、错误率、健康状态
 - 预算：请求预算、租户预算
 
-### 7.2 路由策略
+### 7.2 路由策略（目标）
 
 - 静态基线：任务 -> 固定模型
 - 成本优先：满足质量下限的最便宜模型
@@ -233,16 +161,14 @@ prompt_versions(id, name, version, content, status, created_at)
 - 客户端断开：`CANCELLED`，逐跳取消上游、限时关闭连接，流终态只提交一次；
 - 迟到 usage 不回改终态，进入账本对账。
 
-### 7.4 成本账本
+### 7.4 成本账本与恢复（已实现）
 
-- 每次**出站前**事务划拨该次调用费用上界；重试/回退也必须逐次准入，不能击穿请求硬预算；
-- 先持久化尝试与占额，再发请求；结算/释放与尝试状态同事务；
-- 按 `attempt_id` 幂等：重复导入 usage 只扣一次；
-- 未知 usage：继续占额并标记 `unknown`，后续凭供应商记录补结；
-- 崩溃恢复：重启后按未结算尝试恢复，结果不明则挂账，不重复扣费；
-- 并发争用：原子条件更新；余额不足则拒绝或降级，并记录原因。
+1. 预留先锁预算行。普通请求有键时在同一事务内认领并写尝试，余额不足整笔回滚。已完成键重放原快照，重复请求不再出站。流式回退独立预留。
+2. Provider 调用在事务外。结束事务按预算行、尝试行的顺序加锁，写 Trace 后按 scope、键、原请求 ID 和进行中状态更新认领。写入失败整体回滚。明确失败释放预留并删除本次认领。成功有用量时按整数微单位结算，超出预留的部分单记 `overage_micros`。成功无用量时保留预留并标记 UNKNOWN，两种成功都可重放。
+3. 启动时清理没有尝试或尝试均已释放的遗留认领，将 RESERVED 标为 UNKNOWN。另一实例迟到的未知用量可补写缺失 Trace，不能覆盖已结束的尝试。该恢复流程沿用全库扫描，不判断其他实例是否仍在执行。
+4. 缺失快照且可能计费时不自动重发。确认原调用已终止且未计费后可释放。确认已计费时按账单补结，有可核实的原响应才能恢复快照。详见[恢复步骤](../services/gateway/README.md#recovery)。[事务回归](../services/gateway/tests/test_atomic_completion.py) 在 SQL 更新后、提交前注入异常，并验证重启和同键竞争。
 
-### 7.5 Trace 与账单闭合
+### 7.5 Trace 与账单闭合（目标）
 
 必须串联：`turn_id → request_id → attempt_id → provider_request_id`。  
 每次尝试记录：模型/版本、Prompt 版本、usage 来源（provider/估算/未知）、价格版本、提交时间、终止原因（done/failed/cancelled/incomplete）。  
@@ -250,22 +176,14 @@ prompt_versions(id, name, version, content, status, created_at)
 
 ## 8. 评测架构
 
-```text
-eval/datasets/conversations/*.yaml
-        |
-        v
-eval runner -> Java 业务服务 / 网关
-        |
-        v
-结果 JSON -> scorer -> 报告（Markdown/HTML）
-        |
-        v
-CI 门禁 / 人工复核
-```
+两条入口复用 JSONL 样本和基础评分。运行命令见[评测说明](../services/gateway/eval/README.md)。
 
-详见 `docs/02-evaluation.md`。
+- [BusinessRunner](../services/gateway/eval/business.py) 逐轮调用 Spring Boot 普通消息 API，回读已提交快照、会话、工单和网关 Trace。Java 负责检索与动作。期望动作、证据和工单标注只用于评分。转人工后停止发送，报告单列跳过轮数。
+- [EvalRunner](../services/gateway/eval/runner.py) 用 Python 规则与 ASGI 客户端对照网关档位。它不验证 Java 的检索结果或业务副作用。
 
-## 9. 开源组件集成
+两者输出 Markdown 和 JSON。严格业务回归与探索性样本分开执行。多信号路由、人工盲评与 CI 质量门禁仍是[评测目标](02-evaluation.md)。
+
+## 9. 开源组件集成（备选）
 
 | 方向 | 首选 | 用途 | 边界 |
 |---|---|---|---|
@@ -297,7 +215,7 @@ CI 门禁 / 人工复核
 - **ADR-006**：Java 业务服务默认 Spring Boot + HTTP。LangChain4j 仅用于 FAQ 文档入库、chunking、embedding、pgvector 检索、可选 rerank；不使用其 `ChatLanguageModel` 直接调 LLM（避免绕过网关路由/成本/Trace），不使用 `ChatMemory` 与业务库消息双写，不承担 tool calling 编排。Spring AI / Spring AI Alibaba 不作为默认选择。
 - **ADR-007**：tool calling 只做跨 Provider 归一化，不执行工具、不做沙箱。
 
-## 12. 与现成网关的差异
+## 12. 与现成网关的差异（设计定位）
 
 | 方案 | 已覆盖 | 我们的差异 |
 |---|---|---|
@@ -314,7 +232,7 @@ Java `FaqService` 从 classpath `faq/knowledge.tsv` 加载唯一 ID、版本、�
 
 M8 将默认检索替换为下文的 Lucene 全文检索，M7 算法保留在 `keywordSearch`，仅用于同语料对照。
 
-普通与流式先生成一次不可变 `FaqEvidence`，同一对象的 Prompt 提供给网关，资料快照用于响应的 `sources` 数组：`{id,title,version,content}`。这些资料是生成时提供的候选证据，并未验证模型逐句采用或忠实于资料。来源由业务服务生成，忽略 Provider 声称的来源字段。未命中返回空数组，并在 system Prompt 中要求说明缺少知识库依据、不得编造政策；前端显示缺少参考资料的提示。
+普通与流式先生成一次不可变 `FaqEvidence`，同一对象的 Prompt 提供给网关，资料快照用于响应的 `sources` 数组：`{id,title,version,content}`。这些资料是生成时提供的候选证据，并未验证模型逐句采用或忠实于资料。来源由业务服务生成，忽略 Provider 声称的来源字段。M7 的空资料 Prompt 作为历史基线保留。M9 起无命中在业务层完成，不再向网关发送该 Prompt。
 
 `sources` 随既有 `turns.response_json` 原子保存，无新增迁移。普通 HTTP、SSE `done.response`、同轮幂等重放与会话 GET 的 assistant 消息均返回原快照；重放不检索新版本。流式中断不发送完整回答的来源卡片。前端每条完成回答可展开资料正文、ID、版本，展示名称为“参考资料”，不把候选资料称为事实核验。知识库只读取随应用发布的本地文件，本期没有上传入口、embedding API、向量库或额外外部调用。
 

@@ -61,14 +61,14 @@ Java 使用真实独立 PostgreSQL 和本地模拟网关，普通/流式共享�
 | `docs/01-architecture.md` | 描述全文检索、边界、来源协议继承与生命周期 |
 | `docs/13-m8-fulltext.md` | 本交付与验证记录 |
 | `services/business/pom.xml` | 固定 Lucene core/smartcn 10.6.1 |
-| `services/business/src/main/java/com/modelpatchbay/business/application/FaqService.java` | 默认走全文检索、保留关键词对照、关闭索引 |
-| `services/business/src/main/java/com/modelpatchbay/business/infrastructure/faq/LuceneFaqIndex.java` | 新增只读索引、分词、字段权重、查询边界与资源关闭 |
-| `services/business/src/main/java/com/modelpatchbay/business/domain/faq/FaqHit.java` | 浮点相关性分数 |
+| `services/business/src/main/java/com/modelpatchbay/business/faq/FaqService.java` | 默认走全文检索、保留关键词对照、关闭索引 |
+| `services/business/src/main/java/com/modelpatchbay/business/faq/search/LuceneFaqIndex.java` | 新增只读索引、分词、字段权重、查询边界与资源关闭 |
+| `services/business/src/main/java/com/modelpatchbay/business/faq/model/FaqHit.java` | 浮点相关性分数 |
 | `services/business/src/main/resources/faq/knowledge.tsv` | 新增 10 条版本化演示资料 |
 | `services/business/src/test/java/com/modelpatchbay/business/faq/FaqServiceTest.java` | 全文、排序、边界、并发与生命周期回归 |
-| `services/business/src/test/java/com/modelpatchbay/business/session/GuardrailRecoveryTest.java` | 双路径扩展资料和重放快照 |
-| `services/business/src/test/java/com/modelpatchbay/business/session/SessionServiceTest.java` | 测试释放真实 FAQ 索引资源 |
-| `services/business/src/test/java/com/modelpatchbay/business/session/StreamingSessionServiceTest.java` | 测试释放真实 FAQ 索引资源 |
+| `services/business/src/test/java/com/modelpatchbay/business/conversation/GuardrailRecoveryTest.java` | 双路径扩展资料和重放快照 |
+| `services/business/src/test/java/com/modelpatchbay/business/conversation/SessionServiceTest.java` | 测试释放真实 FAQ 索引资源 |
+| `services/business/src/test/java/com/modelpatchbay/business/conversation/StreamingSessionServiceTest.java` | 测试释放真实 FAQ 索引资源 |
 
 ## 验证边界
 
