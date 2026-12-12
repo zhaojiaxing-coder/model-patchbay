@@ -12,6 +12,7 @@ public class TurnEntity {
     private String requestHash;
     private String claimToken;
     private String status;
+    private String failureCode;
     private String businessTraceId;
     private String gatewayRequestId;
     private String responseJson;

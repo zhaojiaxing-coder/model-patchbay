@@ -17,6 +17,7 @@ import com.modelpatchbay.business.common.Time;
 import com.modelpatchbay.business.common.Values;
 import com.modelpatchbay.business.application.FaqService;
 import com.modelpatchbay.business.infrastructure.gateway.GatewayClient;
+import com.modelpatchbay.business.infrastructure.gateway.GatewayException;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatRequest;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatResponse;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayMessage;
@@ -113,6 +114,7 @@ public class ChatTurnService {
             return turnService.replay(claim.getTurn());
         }
 
+        idempotencyKey = claim.getTurn().getIdempotencyKey();
         IntentDecision decision = intentPolicy.decide(request.getContent());
         String businessTraceId = claim.getTurn().getBusinessTraceId();
         String gatewayRequestId = null;
@@ -188,9 +190,11 @@ public class ChatTurnService {
                     gatewayRequestId
             );
         } catch (RuntimeException exception) {
-            turnService.fail(
-                    sessionId, request.getTurnId(), claim.getTurn().getClaimToken()
-            );
+            if (exception instanceof GatewayException gateway && gateway.isPaymentCard()) {
+                turnService.failPaymentCard(claim.getTurn(), gateway.getRequestId());
+            } else {
+                turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
+            }
             throw exception;
         }
     }
@@ -202,12 +206,8 @@ public class ChatTurnService {
         String requestHash = RequestHash.sha256(
                 request.getTurnId() + ":handoff:" + request.getReason()
         );
-        TurnClaim claim = turnService.claim(
-                sessionId,
-                request.getTurnId(),
-                idempotencyKey,
-                requestHash,
-                Values.HANDOFF_MESSAGE
+        TurnClaim claim = turnService.claimHandoff(
+                sessionId, request.getTurnId(), idempotencyKey, requestHash
         );
         if (claim.isReplay()) {
             return toHandoffResponse(sessionId, turnService.replay(claim.getTurn()));

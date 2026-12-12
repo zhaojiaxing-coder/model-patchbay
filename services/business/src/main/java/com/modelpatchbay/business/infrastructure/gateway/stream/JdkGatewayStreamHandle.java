@@ -61,8 +61,10 @@ public class JdkGatewayStreamHandle implements GatewayStreamHandle {
                 } finally {
                     closeQuietly(current.body());
                 }
-                throw new GatewayException(
-                        current.statusCode(), "GATEWAY_HTTP_ERROR", errorBody, null
+                throw GatewayException.httpError(
+                        current.statusCode(), errorBody,
+                        current.headers().firstValue(GatewayException.REQUEST_ID_HEADER).orElse(null),
+                        objectMapper, null
                 );
             }
             GatewayStream result = new GatewayStream(current.body(), objectMapper);

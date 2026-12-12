@@ -13,6 +13,7 @@ import com.modelpatchbay.business.common.MetadataKeys;
 import com.modelpatchbay.business.common.RequestHash;
 import com.modelpatchbay.business.common.Values;
 import com.modelpatchbay.business.application.FaqService;
+import com.modelpatchbay.business.infrastructure.gateway.GatewayException;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatRequest;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayMessage;
 import com.modelpatchbay.business.infrastructure.gateway.stream.GatewayStream;
@@ -30,6 +31,7 @@ import com.modelpatchbay.business.domain.ticket.TicketExtraction;
 import com.modelpatchbay.business.application.TicketExtractor;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -162,7 +164,7 @@ public class StreamingSessionService {
             ));
         } catch (RuntimeException exception) {
             turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
-            sendError(emitter, "TURN_PERSIST_FAILED", "cannot persist turn");
+            sendError(emitter, "TURN_PERSIST_FAILED", "cannot persist turn", null);
         }
     }
 
@@ -246,6 +248,13 @@ public class StreamingSessionService {
                             content.toString(), "STREAM_INCOMPLETE");
                 }
             } catch (Exception exception) {
+                if (exception instanceof GatewayException gateway && gateway.isPaymentCard()) {
+                    if (terminal.compareAndSet(false, true)) {
+                        turnService.failPaymentCard(claim.getTurn(), gateway.getRequestId());
+                        sendError(emitter, gateway.getCode(), gateway.getMessage(), gateway.getRequestId());
+                    }
+                    return;
+                }
                 if (!terminal.get()) {
                     log.error("streaming answer failed", exception);
                 }
@@ -313,18 +322,7 @@ public class StreamingSessionService {
     }
 
     private void sendFailure(SseEmitter emitter, String code) {
-        try {
-            emitter.send(SseEmitter.event()
-                    .name("error")
-                    .data(Map.of(JsonFields.CODE, code, JsonFields.MESSAGE, "stream did not complete")));
-            emitter.send(SseEmitter.event()
-                    .name("done")
-                    .data(Map.of(JsonFields.INCOMPLETE, true)));
-        } catch (IOException ignored) {
-            // client is gone; turn is already failed
-        } finally {
-            emitter.complete();
-        }
+        sendError(emitter, code, "stream did not complete", null);
     }
 
     private void closeAndFail(
@@ -358,11 +356,15 @@ public class StreamingSessionService {
         }
     }
 
-    private void sendError(SseEmitter emitter, String code, String message) {
+    private void sendError(SseEmitter emitter, String code, String message, String requestId) {
+        Map<String, String> error = new HashMap<>();
+        error.put(JsonFields.CODE, code);
+        error.put(JsonFields.MESSAGE, message);
+        if (requestId != null) {
+            error.put("gatewayRequestId", requestId);
+        }
         try {
-            emitter.send(SseEmitter.event().name("error").data(Map.of(
-                    JsonFields.CODE, code, JsonFields.MESSAGE, message
-            )));
+            emitter.send(SseEmitter.event().name("error").data(error));
             emitter.send(SseEmitter.event().name("done").data(Map.of(JsonFields.INCOMPLETE, true)));
         } catch (IOException ignored) {
             // client is gone

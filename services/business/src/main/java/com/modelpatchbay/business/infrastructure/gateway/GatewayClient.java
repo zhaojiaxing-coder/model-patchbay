@@ -3,6 +3,7 @@ package com.modelpatchbay.business.infrastructure.gateway;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatRequest;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatResponse;
 import java.util.Map;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -16,7 +17,10 @@ public class GatewayClient {
 
     private final RestClient restClient;
 
-    public GatewayClient(RestClient.Builder builder, GatewayProperties properties) {
+    private final ObjectMapper mapper;
+
+    public GatewayClient(RestClient.Builder builder, GatewayProperties properties, ObjectMapper mapper) {
+        this.mapper = mapper;
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
         requestFactory.setReadTimeout((int) properties.getReadTimeout().toMillis());
@@ -35,11 +39,11 @@ public class GatewayClient {
                     .retrieve()
                     .body(GatewayChatResponse.class);
         } catch (RestClientResponseException exception) {
-            throw new GatewayException(
-                    exception.getStatusCode().value(),
-                    "GATEWAY_HTTP_ERROR",
-                    exception.getResponseBodyAsString(),
-                    exception
+            var headers = exception.getResponseHeaders();
+            throw GatewayException.httpError(
+                    exception.getStatusCode().value(), exception.getResponseBodyAsString(),
+                    headers == null ? null : headers.getFirst(GatewayException.REQUEST_ID_HEADER),
+                    mapper, exception
             );
         } catch (ResourceAccessException exception) {
             throw new GatewayException(
