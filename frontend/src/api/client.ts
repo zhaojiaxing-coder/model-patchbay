@@ -40,6 +40,14 @@ export function createSession(): Promise<{ sessionId: string; status: string }> 
   })
 }
 
+export function getTurn(sessionId: string, turnId: number): Promise<{
+  status: 'NOT_FOUND' | 'PROCESSING' | 'FAILED' | 'COMPLETED'
+  response: SendMessageResponse | null
+  failureCode?: string | null
+}> {
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/turns/${turnId}`)
+}
+
 export function getTrace(requestId: string, signal?: AbortSignal): Promise<Trace> {
   return request(`/api/traces/${encodeURIComponent(requestId)}`, { signal })
 }

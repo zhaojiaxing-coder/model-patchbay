@@ -1,6 +1,6 @@
 # Model Patchbay Frontend
 
-React 19 + TypeScript + Vite. The browser only calls the Java business API; the
+React 19 + TypeScript + Vite. The browser only calls the Java business API. The
 Java service proxies the Python gateway's SSE and Trace.
 
 ## Run
@@ -13,7 +13,7 @@ npm run dev
 ```
 
 Vite proxies `/api` to `http://127.0.0.1:18080`. Start the Python gateway and
-Java business service first; see `docs/10-m5-frontend.md`.
+Java business service first. See [the setup guide](../docs/10-m5-frontend.md).
 
 ## Scripts
 
@@ -24,21 +24,32 @@ npm run build   # tsc --noEmit + vite build
 
 ## Pages
 
-- **客服** supports streaming chat, handoff, and draft ticket editing, confirmation
-  and cancellation. Press Enter to send and Shift+Enter for a new line.
-  Failed and stopped replies leave the current turn available for retry.
-  A `guardrail_payment_card` response restores the input so the user can edit it.
-- **网关面板** queries real traces and remembers up to 20 recent request IDs in this
-  browser. Chat text and trace payloads are excluded from that history.
+- **客服** supports streaming chat, handoff, and draft ticket editing. Select an
+  example to fill the composer, then press Enter to send or Shift+Enter for a new
+  line. Scroll up to pause automatic scrolling. Use **回到最新消息** to resume.
+  After a dropped or stopped reply, the page checks whether the turn completed.
+  Retry with the original text if the result is still unavailable. A card
+  rejection allows editing before retry.
+- **网关面板** shows the selected Trace, including recorded cost, latency, and
+  routing. The browser remembers up to 20 recent request IDs, including IDs
+  from SSE error frames. History excludes prompts and Trace payloads.
+- On narrow screens, navigation moves above the workspace. Session details and
+  tickets appear below chat. Switching pages preserves the mounted chat and
+  each ticket's pending edits. Reloading starts a new session.
 
-## API compatibility
+## API behavior
 
-The chat page recognizes `guardrail_payment_card` in HTTP errors and SSE error
-frames. For edited retries to succeed, the business API must expose the code
-and allow the corrected input to reuse the rejected turn. The current Java
-gateway proxy converts its upstream 422 to a generic SSE error and claims the
-turn before calling the gateway.
+Java forwards the gateway's HTTP 422 `guardrail_payment_card` rejection as
+an SSE `error` with an optional `gatewayRequestId` followed by `done(incomplete)` on the
+streaming endpoint. The client also recognizes an HTTP 422 with the same code.
+Remove the card number and resend with the same turn ID.
 
-Ticket confirmation sends `{ idempotencyKey, fields }`. The current Java
-service accepts that payload and persists the status change only. The card
-shows the returned fields and alerts the user when edits were omitted.
+Ticket confirmation sends `{ idempotencyKey, fields }` with only the edited
+fields. Java merges and saves them. The card displays the returned values.
+A retry with unchanged edits reuses the same key. Cancellation sends only
+`{ idempotencyKey }`. Each ticket stays mounted across later FAQ turns and
+new drafts in the same session.
+
+FAQ replies can expand the references supplied for generation, including
+text, IDs and versions. An empty retrieval prompts for more detail. A second
+consecutive miss requests human assistance.

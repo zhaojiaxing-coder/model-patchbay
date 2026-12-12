@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Icon } from './components/Icon'
 import { ChatPage } from './pages/ChatPage'
 import { GatewayPage } from './pages/GatewayPage'
 import { readTraceHistory, rememberTrace, saveTraceHistory } from './traceHistory'
@@ -14,32 +15,35 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <nav className="nav">
-        <span className="brand">Model Patchbay</span>
+      <nav className="nav" aria-label="主导航">
+        <span className="brand">
+          <span className="brand-mark"><Icon name="patchbay" size={22} /></span>
+          Model Patchbay
+        </span>
         <div className="tabs">
           <button
             type="button"
-            className={tab === 'chat' ? 'tab active' : 'tab'}
+            className="tab"
             aria-pressed={tab === 'chat'}
             onClick={() => setTab('chat')}
           >
-            客服
+            <Icon name="chat" />客服
           </button>
           <button
             type="button"
-            className={tab === 'gateway' ? 'tab active' : 'tab'}
+            className="tab"
             aria-pressed={tab === 'gateway'}
             onClick={() => setTab('gateway')}
           >
-            网关面板
+            <Icon name="activity" />网关面板
           </button>
         </div>
       </nav>
       <main>
         <div hidden={tab !== 'chat'}>
-          <ChatPage onTrace={(id) => setHistory((previous) => rememberTrace(previous, id))} />
+          <ChatPage visible={tab === 'chat'} onTrace={(id) => setHistory((previous) => rememberTrace(previous, id))} />
         </div>
-        {tab === 'gateway' && <GatewayPage history={history} setHistory={setHistory} />}
+        {tab === 'gateway' && <GatewayPage history={history} setHistory={setHistory} onChat={() => setTab('chat')} />}
       </main>
     </div>
   )

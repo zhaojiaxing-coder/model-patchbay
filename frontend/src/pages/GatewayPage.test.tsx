@@ -100,3 +100,46 @@ it('preserves navigation focus if chat finishes while the user is in the gateway
   expect(document.activeElement).toBe(search)
   expect(document.querySelector('.trace-card')).toBeNull()
 })
+
+it('remembers the blocked SSE request ID only and shows its zero-cost Trace', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+  vi.stubGlobal('fetch', fetcher)
+  fetcher.mockResolvedValueOnce(ok({ sessionId: 'session-1', status: 'ACTIVE' }))
+  fetcher.mockResolvedValueOnce(new Response(
+    sse('error', { code: 'guardrail_payment_card', gatewayRequestId: 'req_blocked' }) +
+    sse('done', { incomplete: true }),
+  ))
+  fetcher.mockResolvedValueOnce(ok({
+    request_id: 'req_blocked', status: 'guardrail_payment_card', total_cost: 0, latency_ms: 0, currency: 'CNY',
+  }))
+  await render(<App />)
+  await type(element<HTMLTextAreaElement>('textarea'), '测试消息')
+  await act(() => button('发送').click())
+  expect(element('[role="alert"]').textContent).toContain('请删除银行卡号后重试')
+  expect(JSON.parse(localStorage.getItem('gatewayRequestHistory')!)).toEqual(['req_blocked'])
+  await act(() => button('网关面板').click())
+  expect(fetcher.mock.calls[2][0]).toBe('/api/traces/req_blocked')
+  expect(element('.trace-card').textContent).toContain('银行卡号拦截')
+  expect(element('.trace-card').textContent).toContain('0.000000 CNY')
+  expect(element('.trace-card').textContent).toContain('0 ms')
+})
+
+it('offers a path to chat and retries the failed ID even if the search text changed', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+  vi.stubGlobal('fetch', fetcher)
+  fetcher.mockResolvedValueOnce(ok({ sessionId: 'session-1', status: 'ACTIVE' }))
+  fetcher.mockRejectedValueOnce(new Error('暂不可用'))
+  fetcher.mockResolvedValueOnce(trace('req_retry'))
+  await render(<App />)
+  await act(() => button('网关面板').click())
+  await act(() => button('前往客服会话').click())
+  expect(button('客服').getAttribute('aria-pressed')).toBe('true')
+  await act(() => button('网关面板').click())
+  const search = element<HTMLInputElement>('input[aria-label="请求 ID"]')
+  await type(search, 'req_retry')
+  await act(() => button('查询').click())
+  await type(search, 'req_other')
+  await act(() => button('重新查询').click())
+  expect(fetcher.mock.calls[2][0]).toBe('/api/traces/req_retry')
+  expect(element('.trace-card').textContent).toContain('req_retry')
+})
