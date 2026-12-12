@@ -3,6 +3,14 @@
   "rule": "公开可下载不等于可商用或可再分发；受限数据只保留下载说明、哈希、统计和本地生成脚本，不进入公开数据包。",
   "sources": [
     {
+      "name": "Model Patchbay M7-M9 contracts",
+      "language": "zh",
+      "license": "MIT",
+      "redistributable": true,
+      "usage": "Java 业务 API 回归",
+      "notes": "项目手写的合成用例，独立于 seed 和留出集，不参与路由收益估计。"
+    },
+    {
       "name": "CrossWOZ",
       "url": "https://github.com/thu-coai/CrossWOZ",
       "language": "zh",

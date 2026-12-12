@@ -7,7 +7,7 @@ import httpx
 from starlette.concurrency import run_in_threadpool
 
 from app.ledger import Ledger
-from app.money import to_micros
+from app.ledger.money import to_micros
 
 from .policy import PolicyDecision, RulePolicy
 from .schema import Action, Conversation
