@@ -1,6 +1,6 @@
 # M5：流式前端与网关面板
 
-M5 把 M1–M4 的能力接到一个可操作的界面上：客服聊天页消费 SSE，草稿工单可在本地编辑并确认/取消，转人工后停止对话；网关面板展示真实 Trace。
+M5 把 M1–M4 的能力接到一个可操作的界面上：客服聊天页消费 SSE，草稿工单可编辑并在确认时保存，也可取消，转人工后停止对话；网关面板展示真实 Trace。
 
 ## 边界
 
@@ -44,17 +44,22 @@ Python 网关（路由、SSE、回退、账本、Trace）
 | `error` | `{"code":"...","message":"..."}` | 上游或持久化失败 |
 | `done` | `{"incomplete":true}` | 失败/取消的终止帧，前端应标记不完整 |
 
-正常流只发一个 `done(response)`；失败流发 `error` 后发 `done(incomplete)`。
+正常流只发一个 `done(response)`。失败流发 `error` 后发 `done(incomplete)`。
+
+网关拦截银行卡号时返回 HTTP 422。Java 普通消息接口透传 422 和
+`guardrail_payment_card`，已建立的 SSE 流通过 `error` 帧传递同一错误码和
+`gatewayRequestId`。页面将请求 ID 加入最近记录，恢复输入并提示删除银行卡号。
+修改后可沿用原 `turnId` 重新发送。
 
 ### `POST /api/tickets/{ticketId}/confirm`
 
-前端发送 `{ idempotencyKey, fields }`。在当前 Java 实现中，确认只更新状态，
-提交的 `fields` 不写入工单。页面以返回的字段为准，发现编辑未保存时会提示。
-取消继续使用 `{ idempotencyKey }`。
+前端发送 `{ idempotencyKey, fields }`，其中 `fields` 只含修改过的字段，避免提交未填写的
+`null` 值。Java 合并原草稿与修改，在确认时保存，页面展示返回字段。
+原样重试复用幂等键，再次编辑后使用新键。取消只发送 `{ idempotencyKey }`。
 
 ### `GET /api/traces/{requestId}`
 
-代理 Python 网关的 Trace，返回 `request_id / task / route_reason / provider / model / cost / latency_ms`。面板只展示真实 Trace，不生成演示数据。
+代理 Python 网关的 Trace，返回 `request_id / task / route_reason / provider / model / total_cost / currency / latency_ms`。面板只展示真实 Trace，不生成演示数据。
 
 ## 流式状态机
 
@@ -69,7 +74,8 @@ Python 网关（路由、SSE、回退、账本、Trace）
 
 ## 前端
 
-- `ChatPage`：流式 delta 累积、工单卡片、确认/取消、转人工后禁用输入。
+- `ChatPage` 支持示例填入、流式回复和停止生成。向上滚动阅读时暂停跟随，回到底部后恢复。转人工后禁用输入。
+- 会话信息和工单位于对话右侧，窄屏下排在对话下方。工单按 ID 独立保留，发起 FAQ 或生成新工单时保留已有编辑和提交进度。刷新后开启新会话。
 - `GatewayPage`：输入 request_id 或选择最近请求，展示真实 Trace。浏览器仅保留最近 20 条请求 ID，可逐条移除。
 - `App`：聊天页保持挂载，切 tab 保留会话和流式请求。网关面板打开时查询最近请求。
 - SSE parser 支持跨 chunk、多帧、CRLF、UTF-8 中文和尾部未空行帧。缺少 `done` 的 EOF 视为断流。
@@ -104,7 +110,7 @@ npm run dev
 
 ## 验证
 
-- Java：`mvn -q test`，18 个测试，覆盖流式取消竞态、响应体关闭、读阻塞关闭、完成/取消终态。
+- Java 通过 `mvn -q test` 覆盖流式取消竞态、响应体关闭、读阻塞关闭、完成/取消终态。
 - 前端：`npm run test`（SSE parser、API 客户端和 DOM 页面行为）、`npm run build`（tsc + Vite）。
 - 浏览器 smoke：流式回复、工单确认、转人工禁用输入、网关面板 Trace、切 tab 保持会话。
 - 手动截图：`m5-chat.png`（本地 scratch，未入库）。

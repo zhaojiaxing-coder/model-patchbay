@@ -1,8 +1,17 @@
 export type Action = 'ANSWER' | 'CLARIFY' | 'DRAFT_TICKET' | 'HANDOFF' | 'REFUSE'
 
+export interface FaqSource {
+  id: string
+  title: string
+  version: string
+  content: string
+}
+
 export interface SendMessageResponse {
+  sources?: FaqSource[]
   sessionId: string
   turnId: number
+  decisionReason?: string | null
   action: Action
   reply: string
   sessionStatus: string

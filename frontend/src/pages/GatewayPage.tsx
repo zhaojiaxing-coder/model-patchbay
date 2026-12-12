@@ -1,9 +1,11 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import { Icon } from '../components/Icon'
 import { getTrace } from '../api/client'
 import { rememberTrace } from '../traceHistory'
 import type { Trace } from '../types'
 
-export function GatewayPage({ history, setHistory }: {
+export function GatewayPage({ history, setHistory, onChat }: {
+  onChat: () => void
   history: string[]
   setHistory: Dispatch<SetStateAction<string[]>>
 }) {
@@ -49,96 +51,112 @@ export function GatewayPage({ history, setHistory }: {
   }, [query, setHistory])
 
   return (
-    <section className="panel gateway-panel">
-      <header className="panel-header">
-        <div>
-          <h1>网关面板</h1>
-          <p className="muted">真实 Trace · 路由原因 · 成本 · 延迟</p>
-        </div>
+    <section className="page gateway-panel">
+      <header className="page-heading">
+        <h1>网关面板</h1>
+        <p>查看单次请求的路由、成本和延迟。</p>
       </header>
-
-      <form className="trace-form" onSubmit={(event) => {
-        event.preventDefault()
-        load(requestId)
-      }}>
-        <input
-          aria-label="请求 ID"
-          value={requestId}
-          onChange={(event) => setRequestId(event.target.value)}
-          placeholder="request_id，例如 req_…"
-        />
-        <button type="submit" disabled={!requestId.trim() || (loading && query.id === requestId.trim())}>
-          查询
-        </button>
-      </form>
-
-      <section className="trace-history" aria-label="最近请求">
-        <h2>最近请求</h2>
-        {history.length === 0 ? <p className="empty">暂无最近请求。</p> : (
-          <ul>
-            {history.map((id) => (
-              <li key={id}>
-                <button
-                  type="button"
-                  className="ghost trace-id"
-                  aria-label={`查询 Trace ${id}`}
-                  aria-pressed={query?.id === id}
-                  disabled={loading && query.id === id}
-                  onClick={() => load(id)}
-                >
-                  <code>{id}</code>
-                </button>
-                <button type="button" className="ghost" aria-label={`删除历史 ${id}`} onClick={() => remove(id)}>
-                  移除
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {loading && <p className="muted" role="status">正在查询 Trace…</p>}
-      {error && <p className="error" role="alert">查询失败。{error}</p>}
-      {!query && <p className="empty">先在聊天页发一条消息，或输入 request_id 查询。</p>}
-
-      {trace && (
-        <div className="trace-card">
-          <dl>
-            <Row label="request" value={trace.request_id} />
-            <Row label="status" value={trace.status} />
-            <Row label="task" value={trace.task ?? '—'} />
-            <Row label="route" value={trace.route_reason ?? '—'} />
-            <Row label="provider" value={trace.provider ?? '—'} />
-            <Row label="model" value={trace.model ?? '—'} />
-            <Row label="cost" value={`${trace.total_cost.toFixed(6)} ${trace.currency}`} />
-            <Row label="latency" value={trace.latency_ms == null ? '—' : `${trace.latency_ms} ms`} />
-            <Row label="prompt" value={trace.prompt_version ?? '—'} />
-            <Row label="session" value={trace.session_id ?? '—'} />
-            <Row label="created" value={trace.created_at ?? '—'} />
-          </dl>
-        </div>
-      )}
-
-      <p className="muted">
-        评测对比来自 M3 离线报告，见仓库{' '}
-        <a
-          href="https://gitee.com/have-a-cup-of-java11/model-patchbay/blob/main/services/gateway/eval/README.md"
-          target="_blank"
-          rel="noreferrer"
-        >
-          services/gateway/eval
-        </a>
-        。
-      </p>
+      <div className="gateway-layout">
+        <section className="panel trace-history" aria-label="最近请求">
+          <h2>最近请求</h2>
+          <p className="muted">仅在本浏览器保留最近 20 个请求 ID。</p>
+          <form className="trace-form" onSubmit={(event) => {
+            event.preventDefault()
+            load(requestId)
+          }}>
+            <input
+              aria-label="请求 ID"
+              value={requestId}
+              onChange={(event) => setRequestId(event.target.value)}
+              placeholder="输入请求 ID"
+            />
+            <button type="submit" disabled={!requestId.trim() || (loading && query.id === requestId.trim())}>
+              查询
+            </button>
+          </form>
+          {history.length === 0 ? <p className="empty">暂无最近请求，可输入 ID 查询。</p> : (
+            <ul>
+              {history.map((id) => (
+                <li key={id}>
+                  <button type="button" className="trace-id" aria-label={`查询 Trace ${id}`}
+                    aria-pressed={query?.id === id}
+                    disabled={loading && query.id === id}
+                    onClick={() => load(id)}>
+                    <code>{id}</code>
+                  </button>
+                  <button type="button" className="remove" aria-label={`删除历史 ${id}`}
+                    title="移除本地记录" onClick={() => remove(id)}>
+                    <Icon name="close" size={16} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <section className="panel trace-detail" aria-label="Trace 详情">
+          <header className="panel-header">
+            <h2><Icon name="activity" />Trace 详情</h2>
+            <a href="https://gitee.com/have-a-cup-of-java11/model-patchbay/blob/main/services/gateway/eval/README.md"
+              target="_blank" rel="noreferrer">
+              离线评测说明<Icon name="external" size={15} />
+            </a>
+          </header>
+          {loading && <p className="empty" role="status">正在查询 Trace…</p>}
+          {error && query && (
+            <div className="empty">
+              <div className="error" role="alert">查询失败。{error}</div>
+              <p>请核对请求 ID，也可以稍后重试。</p>
+              <code>{query.id}</code>
+              <button type="button" className="ghost" onClick={() => load(query.id)}>重新查询</button>
+            </div>
+          )}
+          {!query && (
+            <div className="empty">
+              <span className="symbol"><Icon name="activity" size={26} /></span>
+              <h2>选择一条请求查看详情</h2>
+              <p>输入请求 ID，或在客服会话中发送一条常见问题。</p>
+              <button type="button" className="ghost" onClick={onChat}>前往客服会话</button>
+            </div>
+          )}
+          {trace && <TraceDetails trace={trace} />}
+        </section>
+      </div>
     </section>
   )
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+const statuses = new Map([
+  ['ok', '已完成'], ['completed', '已完成'], ['ok_incomplete', '回复不完整'],
+  ['ok_unknown_usage', '已完成，用量未知'], ['incomplete_unknown_usage', '回复不完整，用量未知'],
+  ['guardrail_payment_card', '银行卡号拦截'], ['cancelled', '已取消'],
+  ['provider_error', '供应商错误'], ['internal_error', '内部错误'], ['upstream_error', '上游错误'],
+  ['missing_done', '缺少结束帧'], ['fallback_unavailable', '回退不可用'],
+])
+
+function TraceDetails({ trace }: { trace: Trace }) {
+  const status = statuses.get(trace.status) ?? trace.status
+  const metrics = [
+    ['记录成本', `${trace.total_cost.toFixed(6)} ${trace.currency}`],
+    ['总延迟', trace.latency_ms == null ? '—' : `${trace.latency_ms} ms`],
+  ]
+  const details = [
+    ['任务类型', trace.task], ['路由原因', trace.route_reason], ['供应商', trace.provider],
+    ['模型', trace.model], ['提示词版本', trace.prompt_version], ['会话 ID', trace.session_id],
+    ['创建时间', trace.created_at],
+  ]
   return (
-    <div>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
+    <div className="trace-card">
+      <div className="trace-title">
+        <code>{trace.request_id}</code>
+        <span role="status" className="badge" title={trace.status}>{status}</span>
+      </div>
+      <dl className="metrics">
+        {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl>
+      {trace.status.includes('unknown_usage') && <p className="warning">用量未知，记录成本并非最终结算金额。</p>}
+      <dl className="trace-rows">
+        {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}
+      </dl>
     </div>
   )
 }
