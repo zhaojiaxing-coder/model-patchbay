@@ -13,6 +13,7 @@ class Task(StrEnum):
 
 
 class TraceStatus(StrEnum):
+    GUARDRAIL_PAYMENT_CARD = "guardrail_payment_card"
     OK = "ok"
     OK_INCOMPLETE = "ok_incomplete"
     OK_UNKNOWN_USAGE = "ok_unknown_usage"
