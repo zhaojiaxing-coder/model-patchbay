@@ -33,6 +33,7 @@ export async function* parseSse(response: Response): AsyncGenerator<SseEvent> {
       yield event
     }
   } finally {
+    await reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
 }
@@ -51,11 +52,15 @@ function parseBlock(block: string): SseEvent | null {
     return null
   }
   try {
-    return { event, data: JSON.parse(data) as Record<string, unknown> }
-  } catch {
-    return {
-      event: 'error',
-      data: { code: 'INVALID_SSE', message: data },
+    const payload = JSON.parse(data)
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      return { event, data: payload }
     }
+  } catch {
+    // Use the same public error for malformed JSON and non-object payloads.
+  }
+  return {
+    event: 'error',
+    data: { code: 'INVALID_SSE', message: '流式响应格式无效。' },
   }
 }
