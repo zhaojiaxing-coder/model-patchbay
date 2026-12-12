@@ -1,13 +1,19 @@
 # Model Patchbay Business Service
 
 Java Spring Boot business service: sessions, intent, FAQ, ticket state machine,
-low-confidence policy, handoff. It calls the Python gateway over HTTP; it never
+evidence-based clarification and handoff. It calls the Python gateway over HTTP; it never
 calls an LLM provider directly.
+
+## Package layout
+
+See [module boundaries](../../docs/15-code-structure.md). Start with `conversation.application.TurnWorkflow` for message decisions and `TurnService` for transactions. `ArchitectureTest` requires a full JDK with jdeps.
+
+The manual handoff response replays the ticket total at completion. Ordinary message responses keep the per-turn count. Both message transports use the same operation identity. Legacy hashes are checked against the original user message.
 
 ## Boundary
 
 - **Java owns**: session/message, intent, FAQ retrieval, ticket state machine,
-  low-confidence policy, handoff.
+  evidence-based clarification and handoff.
 - **Python owns**: model routing, streaming/failover, cost ledger, Trace,
   evaluation, prompt versions.
 - **Never**: call a Provider from Java; use LangChain4j `ChatLanguageModel` /
@@ -63,6 +69,7 @@ columns. Keep the API and database in UTC; convert at the presentation boundary.
 - `POST /api/sessions/{id}/messages` — send a turn (`turnId`, `content`, optional `idempotencyKey`)
 - `POST /api/sessions/{id}/messages/stream` — same request, SSE `delta / done / error`
 - `GET /api/sessions/{id}` — session, messages, ticket summary, handoff state
+- `GET /api/sessions/{id}/turns/{turnId}` — recover the committed response or failure code
 - `GET /api/traces/{requestId}` — proxy the gateway Trace
 - `POST /api/tickets/{id}/confirm` — confirm a DRAFT ticket
 - `POST /api/tickets/{id}/cancel` — cancel a DRAFT ticket
@@ -83,6 +90,15 @@ columns. Keep the API and database in UTC; convert at the presentation boundary.
 - `handoffs` / `handoff_events` — one active handoff per session, append-only events
 
 ## Flow
+
+[Backend architecture and source map](../../docs/01-architecture.md)
+
+Both message endpoints use `TurnWorkflow` for claims, local actions and FAQ
+evidence. Only an Answer plan reaches `GatewayChatService`. An empty FAQ result
+prompts for details locally. A consecutive miss after that clarification
+requests a human. `TurnService.complete` returns the same response it stores
+in `turns.response_json`, so switching transports on replay preserves the
+original ticket, decision reason and evidence.
 
 1. `POST /api/sessions/{id}/messages` claims a turn with a session row lock and
    `turns` unique key. Duplicate turns replay the stored response; concurrent
@@ -112,7 +128,7 @@ that combination). Turn idempotency stays in `turns`.
 mvn -q test
 ```
 
-To include GuardrailRecoveryTest, point BUSINESS_TEST_DB_URL at a dedicated
+To include GuardrailRecoveryTest and TicketDecisionTest, point BUSINESS_TEST_DB_URL at a dedicated
 PostgreSQL database. Flyway migrates it on startup. The test starts a local
 HTTP gateway stub and deletes its own sessions after each case.
 

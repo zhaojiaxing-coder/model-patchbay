@@ -1,11 +1,10 @@
-package com.modelpatchbay.business.infrastructure.gateway.stream;
+package com.modelpatchbay.business.gateway.stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-
-import com.modelpatchbay.business.infrastructure.gateway.GatewayException;
+import com.modelpatchbay.business.gateway.GatewayException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;

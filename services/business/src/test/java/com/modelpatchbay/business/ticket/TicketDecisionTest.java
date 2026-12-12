@@ -1,9 +1,9 @@
 package com.modelpatchbay.business.ticket;
 
 import static org.assertj.core.api.Assertions.assertThat;
-
-import com.modelpatchbay.business.application.TicketService;
-import com.modelpatchbay.business.domain.ticket.TicketFields;
+import com.modelpatchbay.business.shared.BusinessException;
+import com.modelpatchbay.business.ticket.application.TicketService;
+import com.modelpatchbay.business.ticket.model.TicketFields;
 import java.net.URI;
 import java.net.http.*;
 import java.util.*;
@@ -135,7 +135,7 @@ class TicketDecisionTest {
         jdbc.execute("CREATE UNIQUE INDEX " + index + " ON tickets (session_id) WHERE session_id = '" + session + "'");
         try {
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> draft("FS654321", "invoice"))
-                    .isInstanceOfSatisfying(com.modelpatchbay.business.common.BusinessException.class,
+                    .isInstanceOfSatisfying(BusinessException.class,
                             error -> assertThat(error.getStatus().value()).isEqualTo(409));
             assertThat(tickets.listBySession(session)).hasSize(1);
             assertThat(eventCount()).isEqualTo(1);

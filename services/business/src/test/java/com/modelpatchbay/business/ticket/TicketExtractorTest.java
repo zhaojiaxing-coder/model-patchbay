@@ -1,10 +1,8 @@
 package com.modelpatchbay.business.ticket;
 
-import com.modelpatchbay.business.application.TicketExtractor;
-import com.modelpatchbay.business.domain.ticket.*;
-
 import static org.assertj.core.api.Assertions.assertThat;
-
+import com.modelpatchbay.business.ticket.model.TicketExtraction;
+import com.modelpatchbay.business.ticket.model.TicketExtractor;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
