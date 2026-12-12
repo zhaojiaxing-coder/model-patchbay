@@ -8,6 +8,8 @@ import com.modelpatchbay.business.common.BusinessException;
 import com.modelpatchbay.business.common.IdempotencySuffix;
 import com.modelpatchbay.business.common.Ids;
 import com.modelpatchbay.business.common.Time;
+import com.modelpatchbay.business.common.FieldNames;
+import com.modelpatchbay.business.domain.intent.IssueType;
 import com.modelpatchbay.business.api.ticket.TicketDecisionRequest;
 import com.modelpatchbay.business.api.ticket.TicketView;
 import com.modelpatchbay.business.infrastructure.ticket.mapper.TicketEventMapper;
@@ -15,6 +17,7 @@ import com.modelpatchbay.business.infrastructure.ticket.mapper.TicketMapper;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -91,15 +94,7 @@ public class TicketService {
         try {
             ticketMapper.insert(ticket);
         } catch (DuplicateKeyException exception) {
-            TicketEntity concurrent = ticketMapper.selectOne(
-                    Wrappers.<TicketEntity>lambdaQuery()
-                            .eq(TicketEntity::getSessionId, sessionId)
-                            .eq(TicketEntity::getOperation, operation)
-                            .eq(TicketEntity::getIdempotencyKey, idempotencyKey)
-            );
-            if (concurrent != null) {
-                return verifySameRequest(concurrent, requestHash);
-            }
+            // PostgreSQL has aborted this transaction. Let the caller retry in a fresh transaction.
             throw new BusinessException(
                     HttpStatus.CONFLICT, "TICKET_CONFLICT", "ticket already exists"
             );
@@ -162,17 +157,31 @@ public class TicketService {
             TicketStatus target,
             TicketDecisionRequest request
     ) {
-        TicketEntity ticket = get(ticketId);
+        TicketEntity ticket = ticketMapper.findForUpdate(ticketId);
+        if (ticket == null) {
+            throw new BusinessException(HttpStatus.NOT_FOUND, "TICKET_NOT_FOUND", "ticket not found");
+        }
+        Map<String, Object> supplied = request == null || request.getFields() == null
+                ? Map.of() : request.getFields();
         String idempotencyKey = request != null && request.getIdempotencyKey() != null
                 ? request.getIdempotencyKey()
                 : ticketId + ":" + target.name();
+        if (idempotencyKey.isBlank() || idempotencyKey.length() > 128) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY", "invalid idempotency key");
+        }
         TicketEventEntity existingEvent = ticketEventMapper.selectOne(
                 Wrappers.<TicketEventEntity>lambdaQuery()
                         .eq(TicketEventEntity::getTicketId, ticketId)
                         .eq(TicketEventEntity::getIdempotencyKey, idempotencyKey)
         );
         if (existingEvent != null) {
-            if (target.name().equals(existingEvent.getToStatus())) {
+            Map<String, Object> previous = fromJson(existingEvent.getPayloadJson());
+            Object previousRequest = previous.get("request_fields");
+            // Older events recorded the supplied fields directly, before merged-field auditing.
+            if (!previous.containsKey("request_fields")) {
+                previousRequest = previous.getOrDefault("fields", Map.of());
+            }
+            if (target.name().equals(existingEvent.getToStatus()) && supplied.equals(previousRequest)) {
                 return ticket;
             }
             throw new BusinessException(
@@ -180,16 +189,36 @@ public class TicketService {
             );
         }
 
+        if (target == TicketStatus.CONFIRMED) {
+            validateFields(supplied);
+        }
         LocalDateTime now = Time.now();
         var update = Wrappers.<TicketEntity>lambdaUpdate()
                 .eq(TicketEntity::getId, ticketId)
                 .eq(TicketEntity::getStatus, TicketStatus.DRAFT.name())
                 .set(TicketEntity::getStatus, target.name())
                 .set(TicketEntity::getUpdatedAt, now);
-        if (request != null && request.getFields() != null) {
-            update.set(TicketEntity::getFieldsJson, toJson(request.getFields()));
+        Map<String, Object> fields = new LinkedHashMap<>(fromJson(ticket.getFieldsJson()));
+        if (target == TicketStatus.CONFIRMED) {
+            fields.putAll(supplied);
+            String issue = fields.get(FieldNames.ISSUE_TYPE) instanceof String value ? value : "";
+            String summary = fields.get(FieldNames.SUMMARY) instanceof String value ? value : "";
+            String order = fields.get(FieldNames.ORDER_ID) instanceof String value ? value : "";
+            if (summary.isBlank() || issue.isBlank()
+                    || ((IssueType.REFUND.value().equals(issue) || IssueType.INVOICE.value().equals(issue))
+                        && order.isBlank())) {
+                throw invalidFields();
+            }
+            update.set(TicketEntity::getFieldsJson, toJson(fields))
+                    .set(TicketEntity::getOrderId, fields.get(FieldNames.ORDER_ID))
+                    .set(TicketEntity::getIssueType, fields.get(FieldNames.ISSUE_TYPE));
         }
-        int updated = ticketMapper.update(null, update);
+        int updated;
+        try {
+            updated = ticketMapper.update(null, update);
+        } catch (DuplicateKeyException exception) {
+            throw new BusinessException(HttpStatus.CONFLICT, "TICKET_CONFLICT", "ticket already exists");
+        }
         if (updated != 1) {
             throw new BusinessException(
                     HttpStatus.CONFLICT,
@@ -207,12 +236,38 @@ public class TicketService {
                 TicketStatus.DRAFT.name(),
                 target.name(),
                 ticket.getSourceTurnId(),
-                request != null && request.getFields() != null
-                        ? Map.of("status", target.name(), "fields", request.getFields())
-                        : Map.of("status", target.name()),
+                Map.of("status", target.name(), "fields", fields, "request_fields", supplied),
                 idempotencyKey
         );
         return get(ticketId);
+    }
+
+    private void validateFields(Map<String, Object> fields) {
+        Map<String, Integer> limits = Map.of(
+                FieldNames.ORDER_ID, 64, FieldNames.ISSUE_TYPE, 32,
+                FieldNames.PRIORITY, 6, FieldNames.CONTACT, 255, FieldNames.SUMMARY, 200);
+        for (var entry : fields.entrySet()) {
+            Integer limit = limits.get(entry.getKey());
+            if (limit == null || !(entry.getValue() instanceof String value)
+                    || value.length() > limit || value.indexOf('\0') >= 0) {
+                throw invalidFields();
+            }
+            if (!FieldNames.CONTACT.equals(entry.getKey()) && value.isBlank()) {
+                throw invalidFields();
+            }
+        }
+        Object priority = fields.get(FieldNames.PRIORITY);
+        if (priority != null && !List.of(TicketPriority.HIGH.value(), TicketPriority.NORMAL.value()).contains(priority)) {
+            throw invalidFields();
+        }
+        Object issue = fields.get(FieldNames.ISSUE_TYPE);
+        if (issue != null && java.util.Arrays.stream(IssueType.values()).noneMatch(value -> value.value().equals(issue))) {
+            throw invalidFields();
+        }
+    }
+
+    private BusinessException invalidFields() {
+        return new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_TICKET_FIELDS", "invalid ticket fields");
     }
 
     private TicketEntity verifySameRequest(TicketEntity ticket, String requestHash) {
