@@ -103,3 +103,35 @@ def test_block_does_not_release_another_requests_claim(
     safe = {"metadata": metadata, "messages": [{"role": "user", "content": "hello"}]}
     assert client.post(CHAT, json=blocked).status_code == 422
     assert client.post(CHAT, json=safe).status_code == 409
+
+
+def test_unknown_scope_keeps_404_before_guardrail(
+    client: TestClient, scope: str
+) -> None:
+    response = client.post(
+        CHAT,
+        json={
+            "messages": [{"role": "user", "content": "4111111111111111"}],
+            "metadata": {"scope": f"{scope}_missing"},
+        },
+    )
+    assert response.status_code == 404
+    assert "X-Request-ID" not in response.headers
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_guardrail_trace_sanitizes_metadata_nul(
+    client: TestClient, stream: bool
+) -> None:
+    response = client.post(
+        CHAT,
+        json={
+            "stream": stream,
+            "messages": [{"role": "user", "content": "4111111111111111"}],
+            "metadata": {"prompt_version": "bad\u0000value"},
+        },
+    )
+    assert response.status_code == 422
+    request_id = response.headers["X-Request-ID"]
+    trace = client.get(f"/v1/traces/{request_id}").json()
+    assert trace["prompt_version"] == "bad\ufffdvalue"

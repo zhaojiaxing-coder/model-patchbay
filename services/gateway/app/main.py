@@ -143,6 +143,9 @@ def create_app(
                 detail="idempotency_key is not supported for streaming yet",
             )
 
+        if not await run_in_threadpool(app.state.ledger.scope_exists, scope):
+            raise HTTPException(status_code=404, detail=f"budget scope not found: {scope}")
+
         checked_at = time.perf_counter()
         if await run_in_threadpool(contains_payment_card, request.messages):
             request_id = f"req_{uuid4().hex}"
@@ -150,12 +153,12 @@ def create_app(
             await run_in_threadpool(
                 app.state.ledger.save_trace,
                 request_id=request_id,
-                session_id=_optional_str(request.metadata.get("session_id")),
-                task=task,
+                session_id=_trace_text(request.metadata.get("session_id")),
+                task=_trace_text(task),
                 route_reason=status,
                 provider=None,
                 model=None,
-                prompt_version=prompt_version,
+                prompt_version=_trace_text(prompt_version),
                 status=status,
                 total_cost_micros=0,
                 currency=settings.currency,
@@ -166,10 +169,6 @@ def create_app(
             )
 
         if request.stream:
-            if not await run_in_threadpool(app.state.ledger.scope_exists, scope):
-                raise HTTPException(
-                    status_code=404, detail=f"budget scope not found: {scope}"
-                )
             chat = StreamingChat(
                 ledger=app.state.ledger,
                 providers=app.state.providers,
@@ -223,10 +222,6 @@ def create_app(
                     scope=scope,
                     idempotency_key=idempotency_key,
                 )
-
-        if not await run_in_threadpool(app.state.ledger.scope_exists, scope):
-            await fail_idempotency()
-            raise HTTPException(status_code=404, detail=f"budget scope not found: {scope}")
 
         chosen = (
             force_route(task, force_tier, app.state.catalog)
@@ -399,3 +394,9 @@ def create_app(
 
 def _optional_str(value: object) -> str | None:
     return str(value) if value is not None else None
+
+
+def _trace_text(value: object, *, max_length: int = 256) -> str | None:
+    if value is None:
+        return None
+    return str(value).replace("\x00", "\ufffd")[:max_length]
