@@ -8,8 +8,8 @@
 
 - Python 3.12；所有公共函数/方法有类型标注。
 - FastAPI 边界用 Pydantic 模型；内部对象用 dataclass。
-- 模块职责：`api` / `providers` / `router` / `resilience` / `streaming` / `ledger` / `trace` / `eval` / `prompts`。
-- 不在 `main.py` 里堆业务逻辑；请求生命周期拆到 service。
+- 运行模块按 `admission`、`routing`、`execution`、`ledger`、`providers` 划分。评测独立放在 `eval`，详见[后端代码结构](15-code-structure.md)。
+- 不在 `main.py` 里堆业务逻辑；请求生命周期由 execution 管理。
 
 ### 异步与阻塞
 
