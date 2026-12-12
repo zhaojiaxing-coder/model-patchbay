@@ -1,13 +1,12 @@
 package com.modelpatchbay.business.faq;
 
-import com.modelpatchbay.business.application.FaqService;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.AfterEach;
+import static org.assertj.core.api.Assertions.assertThat;
+import com.modelpatchbay.business.faq.model.FaqEntry;
+import com.modelpatchbay.business.faq.search.LuceneFaqIndex;
 import java.util.List;
 import java.util.concurrent.*;
-import com.modelpatchbay.business.domain.faq.FaqEntry;
-import com.modelpatchbay.business.infrastructure.faq.LuceneFaqIndex;
-import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 
 class FaqServiceTest {
     private final FaqService faq = new FaqService();
