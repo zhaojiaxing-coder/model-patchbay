@@ -59,6 +59,11 @@ public class SessionController {
         return ApiResponse.ok(sessionQueryService.getSession(sessionId));
     }
 
+    @GetMapping("/{sessionId}/turns/{turnId}")
+    public ApiResponse<TurnView> turn(@PathVariable String sessionId, @PathVariable Integer turnId) {
+        return ApiResponse.ok(sessionQueryService.getTurn(sessionId, turnId));
+    }
+
     @PostMapping("/{sessionId}/handoff")
     public ApiResponse<HandoffResponse> handoff(
             @PathVariable String sessionId,

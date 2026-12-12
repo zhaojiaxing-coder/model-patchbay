@@ -6,9 +6,9 @@ import lombok.Getter;
 public class FaqHit {
 
     private final FaqEntry entry;
-    private final int score;
+    private final double score;
 
-    public FaqHit(FaqEntry entry, int score) {
+    public FaqHit(FaqEntry entry, double score) {
         this.entry = entry;
         this.score = score;
     }

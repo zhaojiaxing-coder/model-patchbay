@@ -11,6 +11,9 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface TurnMapper {
 
+    @Select("SELECT * FROM turns WHERE session_id = #{sessionId} AND status = 'COMPLETED' AND response_json IS NOT NULL")
+    java.util.List<TurnEntity> completedForSession(@Param("sessionId") String sessionId);
+
     @Select("SELECT * FROM turns WHERE session_id = #{sessionId} AND turn_id = #{turnId}")
     TurnEntity find(
             @Param("sessionId") String sessionId,

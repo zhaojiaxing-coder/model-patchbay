@@ -38,13 +38,24 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.json.JsonMapper;
 
 class StreamingSessionServiceTest {
+    private final java.util.List<FaqService> faqServices = new java.util.ArrayList<>();
+
+    private FaqService newFaq() {
+        var faq = new FaqService();
+        faqServices.add(faq);
+        return faq;
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void closeFaqs() throws Exception {
+        for (var faq : faqServices) faq.close();
+    }
 
     @Test
     void cancelAfterCompleteOwnsTerminalDoesNotFail() throws Exception {
         TurnService turnService = mock(TurnService.class);
-        FaqService faqService = mock(FaqService.class);
+        FaqService faqService = newFaq();
         MessageMapper messageMapper = mock(MessageMapper.class);
-        when(faqService.context(anyString())).thenReturn("");
         when(messageMapper.selectList(any())).thenReturn(List.of());
 
         TurnEntity turn = new TurnEntity();
@@ -97,9 +108,8 @@ class StreamingSessionServiceTest {
     @Test
     void cancelBeforeUpstreamOpensDoesNotCompleteTurn() throws Exception {
         TurnService turnService = mock(TurnService.class);
-        FaqService faqService = mock(FaqService.class);
+        FaqService faqService = newFaq();
         MessageMapper messageMapper = mock(MessageMapper.class);
-        when(faqService.context(anyString())).thenReturn("");
         when(messageMapper.selectList(any())).thenReturn(List.of());
 
         TurnEntity turn = new TurnEntity();

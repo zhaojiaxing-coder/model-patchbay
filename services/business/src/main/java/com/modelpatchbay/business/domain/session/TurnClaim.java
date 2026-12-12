@@ -6,5 +6,6 @@ import lombok.Data;
 public class TurnClaim {
 
     private boolean replay;
+    private boolean previousFaqMiss;
     private TurnEntity turn;
 }

@@ -1,7 +1,8 @@
 package com.modelpatchbay.business.application;
 
+import com.modelpatchbay.business.domain.faq.FaqEvidence;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.modelpatchbay.business.common.MetadataKeys;
+import com.modelpatchbay.business.common.RequestHash;
 import com.modelpatchbay.business.common.GatewayMetadataKeys;
 import com.modelpatchbay.business.common.GatewayScopes;
 import com.modelpatchbay.business.common.GatewayTask;
@@ -36,16 +37,21 @@ public class GatewayChatService {
         this.gatewayClient = gatewayClient;
     }
 
-    public GatewayChatResponse chat(
+    public record Answer(GatewayChatResponse response, FaqEvidence evidence) { }
+
+    public FaqEvidence evidence(String content) { return faqService.retrieve(content); }
+
+    public Answer chat(
             String sessionId,
             SendMessageRequest request,
             IntentDecision decision,
-            String idempotencyKey
+            String idempotencyKey,
+            FaqEvidence evidence
     ) {
         GatewayChatRequest gatewayRequest = new GatewayChatRequest();
         gatewayRequest.setStream(false);
         List<GatewayMessage> messages = new ArrayList<>();
-        String faqContext = faqService.context(request.getContent());
+        String faqContext = evidence.prompt();
         if (!faqContext.isBlank()) {
             messages.add(new GatewayMessage(MessageRole.SYSTEM.value(), faqContext));
         }
@@ -55,9 +61,7 @@ public class GatewayChatService {
                         .orderByAsc(MessageEntity::getTurnId)
                         .orderByAsc(MessageEntity::getId)
         );
-        history.forEach(message -> messages.add(new GatewayMessage(
-                message.getRole(), message.getContent()
-        )));
+        messages.addAll(GatewayHistory.messages(history, request.getTurnId()));
         gatewayRequest.setMessages(messages);
         gatewayRequest.getMetadata().put(
                 GatewayMetadataKeys.TASK,
@@ -66,8 +70,9 @@ public class GatewayChatService {
         gatewayRequest.getMetadata().put(GatewayMetadataKeys.SCOPE, GatewayScopes.BUSINESS);
         gatewayRequest.getMetadata().put(GatewayMetadataKeys.SESSION_ID, sessionId);
         gatewayRequest.getMetadata().put(GatewayMetadataKeys.TURN_ID, request.getTurnId());
-        gatewayRequest.getMetadata().put(GatewayMetadataKeys.IDEMPOTENCY_KEY, idempotencyKey);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.IDEMPOTENCY_KEY,
+                "business:" + RequestHash.sha256(sessionId + ":" + request.getTurnId() + ":" + idempotencyKey));
         gatewayRequest.getMetadata().put(GatewayMetadataKeys.MAX_OUTPUT_TOKENS, 256);
-        return gatewayClient.chat(gatewayRequest);
+        return new Answer(gatewayClient.chat(gatewayRequest), evidence);
     }
 }

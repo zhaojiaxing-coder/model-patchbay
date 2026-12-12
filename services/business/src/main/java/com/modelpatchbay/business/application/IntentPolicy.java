@@ -20,6 +20,9 @@ public class IntentPolicy {
     private static final List<String> INVOICE = List.of("发票", "开票");
     private static final List<String> FAQ_HINT = List.of("政策", "怎么", "如何", "多久到账", "规则", "流程");
 
+    private static final List<String> INVOICE_INFORMATION = List.of(
+            "下载", "保存", "在哪里", "抬头写错", "税号有误");
+
     public IntentDecision decide(String text) {
         if (containsAny(text, HANDOFF)) {
             return new IntentDecision(
@@ -65,7 +68,8 @@ public class IntentPolicy {
                     List.of(FieldNames.ORDER_ID), issueType + "_ticket"
             );
         }
-        if (containsAny(text, FAQ_HINT)) {
+        if (containsAny(text, FAQ_HINT)
+                || (IssueType.INVOICE.value().equals(issueType) && containsAny(text, INVOICE_INFORMATION))) {
             return new IntentDecision(
                     Action.ANSWER, TaskType.FAQ_ANSWER.value(), issueType,
                     List.of(), issueType + "_faq"
