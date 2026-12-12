@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+
+@dataclass(frozen=True)
+class ChatOptions:
+    task: str
+    scope: str
+    prompt_version: str
+    max_output_tokens: int
+    force_tier: str | None
+    idempotency_key: str | None
+    session_id: str | None
 
 
 class ChatMessage(BaseModel):

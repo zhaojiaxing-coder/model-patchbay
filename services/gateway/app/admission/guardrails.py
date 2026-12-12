@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from .schemas import ChatMessage
+from app.schemas import ChatMessage
 
 _MIN_DIGITS = 13
 _MAX_DIGITS = 19

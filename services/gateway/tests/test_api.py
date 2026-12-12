@@ -3,8 +3,8 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app.ledger import Ledger
+from app.ledger.money import to_micros
 from app.main import create_app
-from app.money import to_micros
 from app.providers import FakeProvider, ProviderResult
 
 
@@ -185,3 +185,35 @@ def test_startup_recovery_marks_reserved_unknown(ledger, scope):
     ]
     assert len(recovered) == 1
     assert recovered[0].status == "UNKNOWN"
+
+
+def test_failed_attempt_releases_key_and_allows_exactly_one_charged_retry(ledger, scope):
+    """GW-6: provider failure releases both claims, then a completed retry replays."""
+    client = make_client(ledger, scope, cheap=FakeProvider("cheap", fail_times=1))
+    body = payload(scope, session_id=scope, idempotency_key="retry")
+    try:
+        failed = client.post("/v1/chat/completions", json=body)
+        assert failed.status_code == 502
+        assert ledger.balance(scope)["reserved"] == ledger.balance(scope)["spent"] == 0
+        success = client.post("/v1/chat/completions", json=body)
+        assert success.status_code == 200
+        assert client.post("/v1/chat/completions", json=body).json() == success.json()
+        with ledger.pool.connection() as conn:
+            states = conn.execute(
+                "SELECT a.status, t.status AS trace FROM attempts a "
+                "JOIN request_traces t USING (request_id) WHERE a.scope = %s ORDER BY a.status",
+                (scope,),
+            ).fetchall()
+        assert states == [
+            {"status": "RELEASED", "trace": "provider_error"},
+            {"status": "SETTLED", "trace": "ok"},
+        ]
+        balance = ledger.balance(scope)
+        assert balance["reserved"] == 0
+        assert 0 < balance["spent"] == success.json()["metadata"]["cost"] <= balance["limit"]
+    finally:
+        with ledger.pool.connection() as conn:
+            conn.execute("DELETE FROM request_traces WHERE session_id = %s", (scope,))
+            conn.execute("DELETE FROM idempotency_keys WHERE scope = %s", (scope,))
+            conn.execute("DELETE FROM attempts WHERE scope = %s", (scope,))
+            conn.execute("DELETE FROM budgets WHERE scope = %s", (scope,))

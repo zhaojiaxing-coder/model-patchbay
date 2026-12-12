@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .schemas import ChatMessage
+from app.schemas import ChatMessage
 
 
 @dataclass(frozen=True)
