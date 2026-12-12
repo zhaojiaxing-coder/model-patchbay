@@ -1,5 +1,10 @@
 package com.modelpatchbay.business.session;
 
+import com.modelpatchbay.business.application.ChatTurnService;
+import com.modelpatchbay.business.application.TurnService;
+import com.modelpatchbay.business.domain.session.TurnPersistResult;
+import com.modelpatchbay.business.domain.session.*;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -9,19 +14,19 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.modelpatchbay.business.faq.FaqService;
-import com.modelpatchbay.business.gateway.GatewayClient;
-import com.modelpatchbay.business.gateway.api.GatewayChatResponse;
-import com.modelpatchbay.business.gateway.api.GatewayChoice;
-import com.modelpatchbay.business.gateway.api.GatewayChoiceMessage;
-import com.modelpatchbay.business.handoff.HandoffService;
-import com.modelpatchbay.business.intent.IntentPolicy;
-import com.modelpatchbay.business.session.api.SendMessageRequest;
-import com.modelpatchbay.business.session.api.SendMessageResponse;
-import com.modelpatchbay.business.session.mapper.MessageMapper;
-import com.modelpatchbay.business.session.mapper.SessionMapper;
-import com.modelpatchbay.business.ticket.TicketExtractor;
-import com.modelpatchbay.business.ticket.TicketService;
+import com.modelpatchbay.business.application.FaqService;
+import com.modelpatchbay.business.infrastructure.gateway.GatewayClient;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatResponse;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChoice;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChoiceMessage;
+import com.modelpatchbay.business.application.HandoffService;
+import com.modelpatchbay.business.application.IntentPolicy;
+import com.modelpatchbay.business.api.session.SendMessageRequest;
+import com.modelpatchbay.business.api.session.SendMessageResponse;
+import com.modelpatchbay.business.infrastructure.session.mapper.MessageMapper;
+import com.modelpatchbay.business.infrastructure.session.mapper.SessionMapper;
+import com.modelpatchbay.business.application.TicketExtractor;
+import com.modelpatchbay.business.application.TicketService;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,11 +42,11 @@ class SessionServiceTest {
     private final FaqService faqService = mock(FaqService.class);
     private final GatewayClient gatewayClient = mock(GatewayClient.class);
 
-    private SessionService service;
+    private ChatTurnService service;
 
     @BeforeEach
     void setUp() {
-        service = new SessionService(
+        service = new ChatTurnService(
                 sessionMapper,
                 messageMapper,
                 turnService,

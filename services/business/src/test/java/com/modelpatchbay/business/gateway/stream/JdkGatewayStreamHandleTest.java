@@ -1,4 +1,4 @@
-package com.modelpatchbay.business.gateway.stream;
+package com.modelpatchbay.business.infrastructure.gateway.stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;

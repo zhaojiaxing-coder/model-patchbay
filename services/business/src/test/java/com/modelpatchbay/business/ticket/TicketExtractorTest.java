@@ -1,5 +1,8 @@
 package com.modelpatchbay.business.ticket;
 
+import com.modelpatchbay.business.application.TicketExtractor;
+import com.modelpatchbay.business.domain.ticket.*;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
