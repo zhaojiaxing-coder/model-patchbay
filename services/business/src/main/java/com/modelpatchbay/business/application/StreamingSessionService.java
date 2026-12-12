@@ -1,5 +1,8 @@
 package com.modelpatchbay.business.application;
 
+import com.modelpatchbay.business.domain.faq.FaqSource;
+import com.modelpatchbay.business.domain.faq.FaqEvidence;
+import com.modelpatchbay.business.domain.faq.FaqEvidencePolicy;
 import com.modelpatchbay.business.domain.session.*;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -98,6 +101,17 @@ public class StreamingSessionService {
         }
 
         IntentDecision decision = intentPolicy.decide(request.getContent());
+        FaqEvidence evidence = null;
+        try {
+            if (decision.getAction() == Action.ANSWER) {
+                evidence = faqService.retrieve(request.getContent());
+                decision = FaqEvidencePolicy.decide(decision, evidence, claim.isPreviousFaqMiss());
+            }
+        } catch (RuntimeException exception) {
+            turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
+            sendError(emitter, "FAQ_RETRIEVAL_FAILED", "资料检索失败，请稍后重试。", null);
+            return emitter;
+        }
         String businessTraceId = claim.getTurn().getBusinessTraceId();
         if (decision.getAction() != Action.ANSWER) {
             completeNonAnswer(
@@ -107,7 +121,7 @@ public class StreamingSessionService {
             return emitter;
         }
 
-        streamAnswer(sessionId, request, decision, claim, requestHash, businessTraceId, emitter);
+        streamAnswer(sessionId, request, decision, claim, requestHash, businessTraceId, emitter, evidence);
         return emitter;
     }
 
@@ -144,7 +158,8 @@ public class StreamingSessionService {
             }
             case HANDOFF -> {
                 handoff = true;
-                reply = "已为你转接人工客服，请稍候。";
+                reply = FaqEvidencePolicy.NO_EVIDENCE.equals(decision.getReason())
+                        ? FaqEvidencePolicy.HANDOFF_REPLY : "已为你转接人工客服，请稍候。";
             }
             case REFUSE -> reply = "这个问题超出当前服务范围。";
             default -> throw new IllegalStateException("unhandled action: " + decision.getAction());
@@ -154,14 +169,18 @@ public class StreamingSessionService {
                 sessionId, request, effectiveAction, decision.getIssueType(), reply,
                 null, businessTraceId, claim, createTicket, extraction, handoff
         );
+        command.setDecisionReason(decision.getReason());
+        command.setHandoffReason(decision.getReason());
         try {
             TurnPersistResult result = turnService.complete(
                     command, requestHash, claim.getTurn().getClaimToken()
             );
-            sendDone(emitter, response(
+            var response = response(
                     sessionId, request, effectiveAction, reply, result,
                     businessTraceId, null
-            ));
+            );
+            response.setDecisionReason(decision.getReason());
+            sendDone(emitter, response);
         } catch (RuntimeException exception) {
             turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
             sendError(emitter, "TURN_PERSIST_FAILED", "cannot persist turn", null);
@@ -175,7 +194,8 @@ public class StreamingSessionService {
             TurnClaim claim,
             String requestHash,
             String businessTraceId,
-            SseEmitter emitter
+            SseEmitter emitter,
+            FaqEvidence evidence
     ) {
         AtomicBoolean terminal = new AtomicBoolean(false);
         AtomicReference<GatewayStreamHandle> handleRef = new AtomicReference<>();
@@ -195,7 +215,7 @@ public class StreamingSessionService {
             GatewayStream stream = null;
             try {
                 GatewayChatRequest gatewayRequest = gatewayRequest(
-                        sessionId, request, decision
+                        sessionId, request, decision, evidence.prompt()
                 );
                 gatewayRequest.setStream(true);
                 handle = streamClient.open(gatewayRequest);
@@ -231,7 +251,7 @@ public class StreamingSessionService {
                             completeAnswer(
                                     emitter, terminal, sessionId, request, claim,
                                     requestHash, businessTraceId,
-                                    content.toString(), gatewayRequestId
+                                    content.toString(), gatewayRequestId, evidence.sources(), decision.getReason()
                             );
                         }
                         break;
@@ -282,7 +302,9 @@ public class StreamingSessionService {
             String requestHash,
             String businessTraceId,
             String reply,
-            String gatewayRequestId
+            String gatewayRequestId,
+            List<FaqSource> sources,
+            String decisionReason
     ) {
         if (!terminal.compareAndSet(false, true)) {
             return;
@@ -292,13 +314,16 @@ public class StreamingSessionService {
                     sessionId, request, Action.ANSWER, IssueType.FAQ.value(), reply,
                     gatewayRequestId, businessTraceId, claim, false, null, false
             );
+            command.setSources(sources);
+            command.setDecisionReason(decisionReason);
             TurnPersistResult result = turnService.complete(
                     command, requestHash, claim.getTurn().getClaimToken()
             );
-            sendDone(emitter, response(
-                    sessionId, request, Action.ANSWER, reply, result,
-                    businessTraceId, gatewayRequestId
-            ));
+            var response = response(sessionId, request, Action.ANSWER, reply, result,
+                    businessTraceId, gatewayRequestId);
+            response.setSources(sources);
+            response.setDecisionReason(decisionReason);
+            sendDone(emitter, response);
         } catch (RuntimeException exception) {
             turnService.fail(sessionId, request.getTurnId(), claim.getTurn().getClaimToken());
             sendFailure(emitter, "TURN_PERSIST_FAILED");
@@ -376,15 +401,15 @@ public class StreamingSessionService {
     private GatewayChatRequest gatewayRequest(
             String sessionId,
             SendMessageRequest request,
-            IntentDecision decision
+            IntentDecision decision,
+            String faqContext
     ) {
         GatewayChatRequest gatewayRequest = new GatewayChatRequest();
         List<GatewayMessage> messages = new ArrayList<>();
-        String faqContext = faqService.context(request.getContent());
         if (!faqContext.isBlank()) {
             messages.add(new GatewayMessage(MessageRole.SYSTEM.value(), faqContext));
         }
-        messages.addAll(history(sessionId));
+        messages.addAll(history(sessionId, request.getTurnId()));
         gatewayRequest.setMessages(messages);
         gatewayRequest.getMetadata().put(
                 GatewayMetadataKeys.TASK,
@@ -397,18 +422,14 @@ public class StreamingSessionService {
         return gatewayRequest;
     }
 
-    private List<GatewayMessage> history(String sessionId) {
+    private List<GatewayMessage> history(String sessionId, Integer currentTurn) {
         List<MessageEntity> messages = messageMapper.selectList(
                 Wrappers.<MessageEntity>lambdaQuery()
                         .eq(MessageEntity::getSessionId, sessionId)
                         .orderByAsc(MessageEntity::getTurnId)
                         .orderByAsc(MessageEntity::getId)
         );
-        List<GatewayMessage> history = new ArrayList<>();
-        for (MessageEntity message : messages) {
-            history.add(new GatewayMessage(message.getRole(), message.getContent()));
-        }
-        return history;
+        return GatewayHistory.messages(messages, currentTurn);
     }
 
     private TurnPersistCommand command(
@@ -466,6 +487,7 @@ public class StreamingSessionService {
     }
 
     private String clarifyText(IntentDecision decision) {
+        if (FaqEvidencePolicy.NO_EVIDENCE.equals(decision.getReason())) return FaqEvidencePolicy.CLARIFY_REPLY;
         if (decision.getRequiredFields().contains(RequiredField.ORDER_ID.value())) {
             return "请提供订单号，我帮你处理。";
         }

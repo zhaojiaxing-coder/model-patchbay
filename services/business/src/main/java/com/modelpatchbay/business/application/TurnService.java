@@ -62,7 +62,16 @@ public class TurnService {
             String requestHash,
             String userContent
     ) {
-        return claim(sessionId, turnId, idempotencyKey, requestHash, userContent, true);
+        TurnClaim result = claim(sessionId, turnId, idempotencyKey, requestHash, userContent, true);
+        if (!result.isReplay() && turnId > 1) {
+            TurnEntity previous = turnMapper.find(sessionId, turnId - 1);
+            if (previous != null && TurnStatus.COMPLETED.name().equals(previous.getStatus())) {
+                var response = replay(previous);
+                result.setPreviousFaqMiss(Action.CLARIFY.name().equals(response.getAction())
+                        && com.modelpatchbay.business.domain.faq.FaqEvidencePolicy.NO_EVIDENCE.equals(response.getDecisionReason()));
+            }
+        }
+        return result;
     }
 
     @Transactional
@@ -92,6 +101,11 @@ public class TurnService {
         if (existing != null) {
             return existingClaim(sessionId, existing, requestHash, idempotencyKey,
                     userContent, allowCorrection);
+        }
+
+        if (SessionStatus.WAITING_HUMAN.name().equals(session.getStatus())
+                || SessionStatus.CLOSED.name().equals(session.getStatus())) {
+            throw new BusinessException(HttpStatus.CONFLICT, "SESSION_NOT_ACTIVE", "session is waiting for human or closed");
         }
 
         int expectedTurn = (session.getCurrentTurnId() == null ? 0 : session.getCurrentTurnId()) + 1;
@@ -219,7 +233,9 @@ public class TurnService {
                     command.getTurnId(),
                     command.getHandoffReason(),
                     command.getIdempotencyKey() + IdempotencySuffix.HANDOFF,
-                    requestHash
+                    requestHash,
+                    com.modelpatchbay.business.domain.faq.FaqEvidencePolicy.NO_EVIDENCE.equals(command.getDecisionReason())
+                            ? com.modelpatchbay.business.common.Actor.SYSTEM : com.modelpatchbay.business.common.Actor.USER
             );
             result.setHandoffState(handoff.getState());
             result.setSessionStatus(SessionStatus.WAITING_HUMAN.name());
@@ -241,7 +257,9 @@ public class TurnService {
         response.setSessionId(command.getSessionId());
         response.setTurnId(command.getTurnId());
         response.setAction(command.getAction());
+        response.setDecisionReason(command.getDecisionReason());
         response.setReply(command.getReply());
+        response.setSources(command.getSources());
         response.setSessionStatus(result.getSessionStatus());
         response.setTicketCount(result.getTicketCount());
         response.setTicketId(result.getTicketId());

@@ -17,6 +17,7 @@ import static org.mockito.Mockito.when;
 import com.modelpatchbay.business.application.FaqService;
 import com.modelpatchbay.business.infrastructure.gateway.GatewayClient;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatResponse;
+import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChatRequest;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChoice;
 import com.modelpatchbay.business.infrastructure.gateway.dto.GatewayChoiceMessage;
 import com.modelpatchbay.business.application.HandoffService;
@@ -30,6 +31,7 @@ import com.modelpatchbay.business.application.TicketService;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.AfterEach;
 import org.mockito.ArgumentCaptor;
 
 class SessionServiceTest {
@@ -39,27 +41,26 @@ class SessionServiceTest {
     private final TurnService turnService = mock(TurnService.class);
     private final TicketService ticketService = mock(TicketService.class);
     private final HandoffService handoffService = mock(HandoffService.class);
-    private final FaqService faqService = mock(FaqService.class);
+    private final FaqService faqService = new FaqService();
     private final GatewayClient gatewayClient = mock(GatewayClient.class);
 
     private ChatTurnService service;
 
+    @AfterEach
+    void closeFaq() throws Exception { faqService.close(); }
+
     @BeforeEach
     void setUp() {
         service = new ChatTurnService(
-                sessionMapper,
-                messageMapper,
                 turnService,
                 ticketService,
-                handoffService,
                 new IntentPolicy(),
                 new TicketExtractor(),
-                faqService,
-                gatewayClient
+                new com.modelpatchbay.business.application.GatewayChatService(messageMapper, faqService, gatewayClient)
         );
-        when(faqService.context(anyString())).thenReturn("");
 
         TurnEntity turn = new TurnEntity();
+        turn.setIdempotencyKey("shared-client-key");
         turn.setBusinessTraceId("trace-1");
         turn.setRequestHash("hash-1");
         turn.setClaimToken("token-1");
@@ -109,6 +110,17 @@ class SessionServiceTest {
         ArgumentCaptor<TurnPersistCommand> captor = ArgumentCaptor.forClass(TurnPersistCommand.class);
         verify(turnService).complete(captor.capture(), anyString(), anyString());
         assertThat(captor.getValue().isHandoff()).isTrue();
+    }
+
+    @Test
+    void scopesOutboundIdempotencyToTheBusinessSession() {
+        when(gatewayClient.chat(any())).thenReturn(gatewayResponse("可在设置中关闭自动续费"));
+        service.sendMessage("s1", request(1, "会员自动续费怎么关闭？"));
+        service.sendMessage("s2", request(1, "会员自动续费怎么关闭？"));
+        var sent = ArgumentCaptor.forClass(GatewayChatRequest.class);
+        verify(gatewayClient, org.mockito.Mockito.times(2)).chat(sent.capture());
+        assertThat(sent.getAllValues()).extracting(req -> req.getMetadata().get("idempotency_key"))
+                .doesNotContainNull().doesNotHaveDuplicates();
     }
 
     @Test

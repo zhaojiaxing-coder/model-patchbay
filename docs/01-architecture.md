@@ -175,7 +175,7 @@ prompt_versions(id, name, version, content, status, created_at)
 ### 6.1 网关
 
 - `POST /v1/chat/completions`：OpenAI 兼容，支持 `stream=true`。
-  - M6-A 在 scope 校验后、幂等认领/预留和建立 SSE 前检查 `messages[].content`。命中返回 HTTP 422 和 `{"detail":"guardrail_payment_card"}`，响应头 `X-Request-ID` 可查同状态的零成本 Trace。Trace 元数据只保留截断且去除 NUL 的标识字段；未路由时 provider、model 为空，不记录消息内容。
+  - M6-A 在 scope 校验后、幂等认领/预留和建立 SSE 前检查 `messages[].content`。命中返回 HTTP 422 和 `{"detail":"guardrail_payment_card"}`，零成本 Trace 落库成功时，响应头 `X-Request-ID` 可查同状态的记录。Trace 写入失败仍返回 422，不提供不可查询的请求 ID。Trace 元数据只保留截断且去除 NUL 的标识字段；未路由时 provider、model 为空，不记录消息内容。
 - `GET /v1/traces/{request_id}`：Trace 详情。
 - `GET /v1/models`：模型目录与健康状态。
 - `POST /v1/eval/runs`：触发离线评测（内部/CLI 使用）。
@@ -200,6 +200,7 @@ prompt_versions(id, name, version, content, status, created_at)
 - `POST /api/sessions/{id}/messages` 遇到网关 422 且 `detail=guardrail_payment_card` 时，返回 422、同名 `code`、提示「请删除银行卡号后重试」并转发可用的 `X-Request-ID`。
 - `POST /api/sessions/{id}/messages/stream` 在 SSE 的 `error` 事件携带上述 `code`、`message` 和可用的 `gatewayRequestId`，随后仅发送一次 `done`（`incomplete=true`）。
 - 仅上述拦截允许修改失败轮的消息。同一 `turnId` 原文重试沿用原幂等键，改文时在同一事务内按 FAILED 状态和旧认领令牌重新认领、替换请求哈希、幂等键及用户消息。成功后同文重放，未完成前禁止发起下一轮。
+- 普通与流式业务请求共享出站历史策略。当前轮原文交给网关全角色检查，旧轮所有角色中的十进制数字确定性替换为 `*`，覆盖本地建单与历史 ANSWER 中的卡号及跨消息分组。数据库和会话 GET 保留原文，Provider 无法使用历史订单号等数字，当前轮重新提供所需数字。
 - `GET /api/sessions/{id}`
 - `GET /api/tickets/{id}`
 - `POST /api/tickets/{id}/confirm`
@@ -306,3 +307,37 @@ CI 门禁 / 人工复核
 
 面试时必须能回答：“为什么不用 LiteLLM？”  
 答案：**LiteLLM 解决的是统一接入和通用路由；本项目解决的是特定客服任务上的质量-成本决策，以及可验证的流式失败与计费语义。** 用 LiteLLM 做基线对比，而不是假装它不存在。
+
+## M7 FAQ 证据与来源
+
+Java `FaqService` 从 classpath `faq/knowledge.tsv` 加载唯一 ID、版本、标题、关键词、正文，启动时检查格式和重复 ID。语料标明演示政策，不代表真实商家承诺。查询以 NFKC、小写、去空白归一化，按匹配关键词长度累加、ID 稳定排序，返回最多 3 条。这是可复跑的关键词基线，不宣称语义检索能力。
+
+M8 将默认检索替换为下文的 Lucene 全文检索，M7 算法保留在 `keywordSearch`，仅用于同语料对照。
+
+普通与流式先生成一次不可变 `FaqEvidence`，同一对象的 Prompt 提供给网关，资料快照用于响应的 `sources` 数组：`{id,title,version,content}`。这些资料是生成时提供的候选证据，并未验证模型逐句采用或忠实于资料。来源由业务服务生成，忽略 Provider 声称的来源字段。未命中返回空数组，并在 system Prompt 中要求说明缺少知识库依据、不得编造政策；前端显示缺少参考资料的提示。
+
+`sources` 随既有 `turns.response_json` 原子保存，无新增迁移。普通 HTTP、SSE `done.response`、同轮幂等重放与会话 GET 的 assistant 消息均返回原快照；重放不检索新版本。流式中断不发送完整回答的来源卡片。前端每条完成回答可展开资料正文、ID、版本，展示名称为“参考资料”，不把候选资料称为事实核验。知识库只读取随应用发布的本地文件，本期没有上传入口、embedding API、向量库或额外外部调用。
+
+## M8 FAQ 全文检索
+
+`FaqService` 继续拥有语料与证据构造，基础设施层 `LuceneFaqIndex` 负责中文分词、索引与检索。Lucene 10.6.1 的 core、analysis-smartcn（传递引入 analysis-common）统一版本；不新增常驻搜索服务。启动时按来源 ID 排序，将标题、关键词和正文建入 `ByteBuffersDirectory`，关闭 writer 后共享不可变 reader/searcher。关闭服务时 `@PreDestroy` 释放资源，读写锁防止关闭与检索交错，关闭可重复执行。
+
+查询先截取最多 4096 个 UTF-16 单位、NFKC 和小写归一化，使用 `SmartChineseAnalyzer` 与索引一致分词，剔除泛问词与非字母词项，最多 32 个不同词项。不解析用户查询语法。每个词项在标题、关键词、正文以 3:2:1 权重查询，各字段取最佳分并加 0.1 tie-break；词项间求和，至少匹配一半向上取整。BM25 使用 k1=1.2、b=0.75；返回 Top 3，同分以 ID 稳定排序。分数仅是相关性排序值，不是置信概率。
+
+知识库从 4 条增加到 14 条：保留旧资料 ID/版本/正文，新增 10 条 `2026-12-demo-v2` 资料。资料由项目编写、标明“演示政策”，没有把模拟退款时效等描述当作外部权威政策。该索引不做语义扩展、指代消解或蕴含验证；正文词重合仍会误命中，最少词项覆盖可能漏掉长问句。未来升级须在固定标注集上比较召回与无关命中，不能用相关性分数阈值推导回答正确率。
+
+## M9 无命中业务决策与结果恢复
+
+在已有意图规则选择 ANSWER 后，业务层只检索一次，将同一份 `FaqEvidence` 用于共享的 `FaqEvidencePolicy` 和网关请求。无命中时第一次本地 CLARIFY，状态 WAITING_USER；若前一完成轮是 CLARIFY 且 decisionReason=faq_no_evidence，本次仍无命中则本地 HANDOFF，状态 WAITING_HUMAN。命中或其他业务动作自然打断连续判断；没有独立累计计数器。只检查是否为空，不把 BM25 分数当置信度。普通与流式使用相同纯决策函数。
+
+`TurnService.claim` 在 session 行锁事务内认领轮次并读取前一已完成结果，结果写入 `TurnClaim.previousFaqMiss`。重放先返回持久化响应，不再检索或做决策。完成事务校验 hash、PROCESSING、claim token，保存 assistant、业务状态、handoff、审计和 response_json。自动转人工传 system actor，手动/明确用户请求传 user；任何写入失败整体回滚，再以原文认领重试。WAITING_HUMAN/CLOSED 拒绝新轮，已存在的完成轮仍可重放。
+
+无命中不会进入网关，不产生 sources 或 gatewayRequestId，流式只发一帧成功 done.response。此时即便输入为卡号，也没有出站 Guardrail 422；本地历史继续受旧轮数字遮蔽策略保护。命中资料后需要出站时仍执行网关 Guardrail，覆盖卡号拒绝与同轮改文恢复。
+
+响应增加可空 decisionReason，沿用 response_json 无需迁移。命中 ANSWER、业务追问和 HANDOFF 的原因在普通/流式初次响应与重放中一致。新增只读轮次接口返回 NOT_FOUND/PROCESSING/FAILED/COMPLETED，仅完成状态返回完整响应。前端断流/取消后先查询服务端终态，完成则恢复消息、来源、工单和转人工并推进轮次；未知则锁定输入/转人工，显示同步按钮；FAILED/NOT_FOUND 只允许原文重试。NOT_FOUND 可能与尚未提交的旧请求交错，因此不允许立即改文。
+
+第一次本地追问在页面显示“等待补充信息”，自动转人工显示“等待人工接入”并禁用聊天。内部原因码不直接展示给客户。HTTP 断开可能发生在数据库提交后，所以客户端取消不等价于业务回滚；只读恢复用于收敛这种未知终态。
+
+M9 恢复补充：轮次查询增加可空 failureCode，仅 FAILED 且已知 guardrail_payment_card 时返回该码，以恢复删除卡号后同轮发送的能力。PROCESSING/查询失败时提供“按原文重试”，复用原消息对；后端仍由活跃409或过期claim token接管决定是否执行。普通FAILED/NOT_FOUND保持原文约束，避免迟到提交与改文交错。
+
+普通 Java 消息使用由会话 ID、轮次和业务幂等键派生的网关键，共用预算范围内的不同会话可以独立使用相同客户端键。原文重试依旧复用该轮对应的出站键。

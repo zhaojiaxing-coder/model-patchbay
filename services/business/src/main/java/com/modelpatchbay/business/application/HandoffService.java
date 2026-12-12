@@ -37,6 +37,12 @@ public class HandoffService {
             String idempotencyKey,
             String requestHash
     ) {
+        return request(sessionId, sourceTurnId, reason, idempotencyKey, requestHash, Actor.USER);
+    }
+
+    @Transactional
+    public HandoffEntity request(String sessionId, Integer sourceTurnId, String reason,
+            String idempotencyKey, String requestHash, Actor actor) {
         HandoffEntity existing = handoffMapper.selectOne(
                 Wrappers.<HandoffEntity>lambdaQuery()
                         .eq(HandoffEntity::getSessionId, sessionId)
@@ -63,7 +69,7 @@ public class HandoffService {
         handoff.setCreatedAt(now);
         handoff.setUpdatedAt(now);
         handoffMapper.insert(handoff);
-        insertEvent(handoff.getId(), HandoffEventType.REQUESTED.name(), null, handoff.getState());
+        insertEvent(handoff.getId(), HandoffEventType.REQUESTED.name(), null, handoff.getState(), actor);
         return handoff;
     }
 
@@ -81,13 +87,14 @@ public class HandoffService {
             String handoffId,
             String eventType,
             String fromState,
-            String toState
+            String toState,
+            Actor actor
     ) {
         HandoffEventEntity event = new HandoffEventEntity();
         event.setId(Ids.newId());
         event.setHandoffId(handoffId);
         event.setEventType(eventType);
-        event.setActor(Actor.USER.value());
+        event.setActor(actor.value());
         event.setFromState(fromState);
         event.setToState(toState);
         event.setCreatedAt(Time.now());
