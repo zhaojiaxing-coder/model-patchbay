@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .config import settings
 from .enums import AttemptStatus, Task, Tier, TraceStatus, UsageSource
+from .guardrails import contains_payment_card
 from .ledger import (
     CurrencyMismatch,
     InsufficientBudget,
@@ -136,12 +137,35 @@ def create_app(
                 detail="max_output_tokens must be between 1 and 4096",
             )
 
+        if request.stream and idempotency_key is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="idempotency_key is not supported for streaming yet",
+            )
+
+        checked_at = time.perf_counter()
+        if await run_in_threadpool(contains_payment_card, request.messages):
+            request_id = f"req_{uuid4().hex}"
+            status = TraceStatus.GUARDRAIL_PAYMENT_CARD
+            await run_in_threadpool(
+                app.state.ledger.save_trace,
+                request_id=request_id,
+                session_id=_optional_str(request.metadata.get("session_id")),
+                task=task,
+                route_reason=status,
+                provider=None,
+                model=None,
+                prompt_version=prompt_version,
+                status=status,
+                total_cost_micros=0,
+                currency=settings.currency,
+                latency_ms=int((time.perf_counter() - checked_at) * 1000),
+            )
+            raise HTTPException(
+                status_code=422, detail=status, headers={"X-Request-ID": request_id}
+            )
+
         if request.stream:
-            if idempotency_key is not None:
-                raise HTTPException(
-                    status_code=400,
-                    detail="idempotency_key is not supported for streaming yet",
-                )
             if not await run_in_threadpool(app.state.ledger.scope_exists, scope):
                 raise HTTPException(
                     status_code=404, detail=f"budget scope not found: {scope}"

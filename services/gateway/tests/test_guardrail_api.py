@@ -1,0 +1,105 @@
+from collections.abc import Iterator
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.ledger import Ledger
+from app.main import create_app
+from app.money import to_micros
+from app.providers import FakeProvider
+
+CHAT = "/v1/chat/completions"
+
+
+@pytest.fixture
+def provider() -> FakeProvider:
+    return FakeProvider()
+
+
+@pytest.fixture
+def client(ledger: Ledger, scope: str, provider: FakeProvider) -> Iterator[TestClient]:
+    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
+    app = create_app(ledger=ledger, providers={"cheap": provider, "strong": provider})
+    try:
+        yield TestClient(app)
+    finally:
+        with ledger.pool.connection() as conn:
+            conn.execute("DELETE FROM request_traces WHERE session_id = %s", (scope,))
+            conn.execute("DELETE FROM idempotency_keys WHERE scope = %s", (scope,))
+            conn.execute("DELETE FROM attempts WHERE scope = %s", (scope,))
+            conn.execute("DELETE FROM budgets WHERE scope = %s", (scope,))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("role", ["user", "system", "assistant", "tool"])
+def test_reject_before_side_effects(
+    client: TestClient, ledger: Ledger, scope: str, provider: FakeProvider, stream: bool, role: str
+) -> None:
+    before = ledger.balance(scope)
+    metadata = {"scope": scope, "session_id": scope, "prompt_version": "test-v2"}
+    if not stream:
+        metadata["idempotency_key"] = "retry"
+    body = {
+        "stream": stream,
+        "metadata": metadata,
+        "messages": [
+            {"role": role, "content": "sensitive 4111-1111"},
+            {"role": "assistant", "content": "1111\t1111"},
+            {"role": "user", "content": "hello"},
+        ],
+    }
+    with (
+        patch.object(ledger, "reserve", wraps=ledger.reserve) as reserve,
+        patch.object(ledger, "claim_idempotency", wraps=ledger.claim_idempotency) as claim,
+        patch.object(provider, "chat", wraps=provider.chat) as chat,
+        patch.object(provider, "stream", wraps=provider.stream) as events,
+    ):
+        response = client.post(CHAT, json=body)
+        assert response.status_code == 422
+        assert response.json() == {"detail": "guardrail_payment_card"}
+        reserve.assert_not_called()
+        claim.assert_not_called()
+        chat.assert_not_called()
+        events.assert_not_called()
+    assert ledger.balance(scope) == before
+    request_id = response.headers["X-Request-ID"]
+    trace = client.get(f"/v1/traces/{request_id}").json()
+    assert trace["request_id"] == request_id
+    assert trace["session_id"] == scope
+    assert trace["prompt_version"] == "test-v2"
+    assert trace["status"] == "guardrail_payment_card"
+    assert trace["total_cost"] == 0
+    assert trace["provider"] is None and trace["model"] is None
+    assert trace["route_reason"] == "guardrail_payment_card"
+    assert "sensitive" not in str(trace)
+
+
+def test_blocked_key_can_be_reused_and_replayed(
+    client: TestClient, ledger: Ledger, scope: str
+) -> None:
+    metadata = {"scope": scope, "session_id": scope, "idempotency_key": "reuse"}
+    blocked = {"metadata": metadata, "messages": [{"role": "tool", "content": "4111111111111111"}]}
+    safe = {"metadata": metadata, "messages": [{"role": "tool", "content": "4111111111111112"}]}
+    assert client.post(CHAT, json=blocked).status_code == 422
+    first = client.post(CHAT, json=safe)
+    assert first.status_code == 200
+    after = ledger.balance(scope)
+    assert after["spent"] > 0 and after["reserved"] == 0
+    assert client.post(CHAT, json=blocked).status_code == 422
+    assert client.post(CHAT, json=safe).json() == first.json()
+    assert ledger.balance(scope) == after
+
+
+def test_block_does_not_release_another_requests_claim(
+    client: TestClient, ledger: Ledger, scope: str
+) -> None:
+    claimed, _ = ledger.claim_idempotency(
+        scope=scope, idempotency_key="busy", request_id=f"{scope}:owner"
+    )
+    assert claimed
+    metadata = {"scope": scope, "session_id": scope, "idempotency_key": "busy"}
+    blocked = {"metadata": metadata, "messages": [{"role": "user", "content": "4111111111111111"}]}
+    safe = {"metadata": metadata, "messages": [{"role": "user", "content": "hello"}]}
+    assert client.post(CHAT, json=blocked).status_code == 422
+    assert client.post(CHAT, json=safe).status_code == 409
