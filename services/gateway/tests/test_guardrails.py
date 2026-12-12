@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.guardrails import contains_payment_card
+from app.admission.guardrails import contains_payment_card
 from app.schemas import ChatMessage
 
 
@@ -44,6 +44,6 @@ def test_invalid_checksum(number: str) -> None:
     ],
 )
 def test_never_checks_partial_or_out_of_range_numbers(text: str) -> None:
-    with patch("app.guardrails._passes_luhn") as check:
+    with patch("app.admission.guardrails._passes_luhn") as check:
         assert not contains_payment_card([ChatMessage(role="user", content=text)])
         check.assert_not_called()

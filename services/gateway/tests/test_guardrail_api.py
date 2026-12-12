@@ -5,9 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg import OperationalError
 
-from app.ledger import Ledger
+from app.ledger import Ledger, idempotency
+from app.ledger.money import to_micros
 from app.main import create_app
-from app.money import to_micros
 from app.providers import FakeProvider
 
 CHAT = "/v1/chat/completions"
@@ -73,7 +73,7 @@ def test_reject_before_side_effects(
     }
     with (
         patch.object(ledger, "reserve", wraps=ledger.reserve) as reserve,
-        patch.object(ledger, "claim_idempotency", wraps=ledger.claim_idempotency) as claim,
+        patch.object(idempotency, "claim", wraps=idempotency.claim) as claim,
         patch.object(provider, "chat", wraps=provider.chat) as chat,
         patch.object(provider, "stream", wraps=provider.stream) as events,
     ):
@@ -116,10 +116,8 @@ def test_blocked_key_can_be_reused_and_replayed(
 def test_block_does_not_release_another_requests_claim(
     client: TestClient, ledger: Ledger, scope: str
 ) -> None:
-    claimed, _ = ledger.claim_idempotency(
-        scope=scope, idempotency_key="busy", request_id=f"{scope}:owner"
-    )
-    assert claimed
+    with ledger.pool.connection() as conn:
+        assert idempotency.claim(conn, scope, "busy", f"{scope}:owner") is None
     metadata = {"scope": scope, "session_id": scope, "idempotency_key": "busy"}
     blocked = {"metadata": metadata, "messages": [{"role": "user", "content": "4111111111111111"}]}
     safe = {"metadata": metadata, "messages": [{"role": "user", "content": "hello"}]}
@@ -184,7 +182,7 @@ def test_guardrail_still_rejects_when_trace_storage_fails(
     with (
         patch.object(ledger, "save_trace", side_effect=OperationalError("write failed")),
         patch.object(ledger, "reserve", wraps=ledger.reserve) as reserve,
-        patch.object(ledger, "claim_idempotency", wraps=ledger.claim_idempotency) as claim,
+        patch.object(idempotency, "claim", wraps=idempotency.claim) as claim,
         patch.object(provider, "chat", wraps=provider.chat) as chat,
         patch.object(provider, "stream", wraps=provider.stream) as events,
     ):

@@ -12,7 +12,7 @@ from app.ledger import (
     InsufficientBudget,
     Ledger,
 )
-from app.money import to_micros
+from app.ledger.money import to_micros
 
 TEST_DATABASE_URL = os.getenv(
     "GATEWAY_TEST_DATABASE_URL",

@@ -1,36 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from collections.abc import AsyncIterator
-from contextlib import suppress
-from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-from starlette.concurrency import run_in_threadpool
-
-from .enums import Tier, TraceStatus, UsageSource
-from .ledger import Ledger, LedgerError
-from .money import as_float
-from .pricing import Price, cost_micros, estimate_prompt_tokens, max_cost_micros, price_for
-from .providers import Provider, ProviderError, StreamEvent
-from .router import Route, fallback_route, force_route, route
-from .schemas import ChatRequest
-
-
-@dataclass(frozen=True)
-class AttemptPlan:
-    route: Route
-    provider: Provider
-    price: Price
-    attempt_no: int
-    reservation_micros: int
-
-
-def sse(event: str, data: dict[str, Any]) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+from app.enums import Tier, TraceStatus, UsageSource
+from app.execution.streaming.frames import StreamFrames
+from app.execution.streaming.io import StreamIO
+from app.ledger import Ledger, LedgerError
+from app.providers import Provider, ProviderError, StreamEvent
+from app.routing.attempts import AttemptPlan, AttemptPlanner
+from app.routing.pricing import cost_micros
+from app.routing.router import ModelConfig
+from app.schemas import ChatRequest
 
 
 class StreamingChat:
@@ -47,7 +31,7 @@ class StreamingChat:
         *,
         ledger: Ledger,
         providers: dict[str, Provider],
-        catalog: dict,
+        catalog: dict[str, ModelConfig],
         request: ChatRequest,
         task: str,
         scope: str,
@@ -57,8 +41,7 @@ class StreamingChat:
         force_tier: str | None = None,
     ) -> None:
         self.ledger = ledger
-        self.providers = providers
-        self.catalog = catalog
+        self.planner = AttemptPlanner(providers, catalog, task, request.messages, max_output_tokens)
         self.request = request
         self.task = task
         self.scope = scope
@@ -68,6 +51,7 @@ class StreamingChat:
         self.force_tier = force_tier if force_tier in (Tier.CHEAP, Tier.STRONG) else None
 
         self.request_id = f"req_{uuid4().hex}"
+        self.frames = StreamFrames(self.request_id)
         self.state = "PRE_CONTENT"
         self.primary: AttemptPlan | None = None
         self.current: AttemptPlan | None = None
@@ -80,17 +64,15 @@ class StreamingChat:
         self.overage_micros = 0
         self.closed = False
         self.terminal_sent = False
-        self.ledger_task: asyncio.Task | None = None
-        self.cleanup_task: asyncio.Task | None = None
+        self.io = StreamIO()
         self.started = time.perf_counter()
 
+    @property
+    def cleanup_task(self) -> asyncio.Task | None:
+        return self.io.cleanup_task
+
     async def prepare(self) -> None:
-        primary_route = (
-            force_route(self.task, self.force_tier, self.catalog)
-            if self.force_tier is not None
-            else route(self.task, self.catalog)
-        )
-        self.primary = self._plan(primary_route, attempt_no=1)
+        self.primary = self.planner.primary(self.force_tier)
         self.current = self.primary
         self.route_reason = self.primary.route.reason
         await self._reserve(self.primary)
@@ -111,30 +93,34 @@ class StreamingChat:
                         if event.kind == "delta":
                             if event.visible:
                                 self.state = "COMMITTED"
-                            yield self._delta(event)
+                            yield self.frames.delta(event)
                         elif event.kind == "done":
                             await self._finish(plan, event)
                             if not self.terminal_sent:
                                 self.terminal_sent = True
-                                yield self._done(plan, event)
+                                yield self.frames.done(
+                                    plan,
+                                    event,
+                                    actual_micros=self.actual_micros,
+                                    overage_micros=self.overage_micros,
+                                    fallback_used=self.fallback_used,
+                                )
                             return
 
                     # Provider ended without a terminal done event.
                     await self._incomplete(plan, "missing_done")
                     if not self.terminal_sent:
                         self.terminal_sent = True
-                        yield self._error(
+                        yield self.frames.error(
                             "missing_done", "upstream stream ended without done"
                         )
-                        yield self._done_incomplete("missing_done")
+                        yield self.frames.done_incomplete("missing_done", self.fallback_used)
                     return
                 except ProviderError as exc:
                     if self.state == "PRE_CONTENT" and not self.fallback_used:
                         self.fallback_used = True
                         await self._release(plan)
-                        fallback = self._plan(
-                            fallback_route(self.task, self.catalog), attempt_no=2
-                        )
+                        fallback = self.planner.fallback()
                         self.current = fallback
                         self.route_reason = (
                             f"{self.primary.route.reason}; fallback={fallback.route.reason}"
@@ -142,24 +128,22 @@ class StreamingChat:
                         try:
                             await self._reserve(fallback)
                         except LedgerError as reserve_exc:
-                            await self._trace(
-                                fallback, "fallback_unavailable", 0, incomplete=True
-                            )
+                            await self._trace(fallback, "fallback_unavailable", 0, incomplete=True)
                             self.closed = True
                             if not self.terminal_sent:
                                 self.terminal_sent = True
-                                yield self._error(
-                                    "fallback_unavailable", str(reserve_exc)
+                                yield self.frames.error("fallback_unavailable", str(reserve_exc))
+                                yield self.frames.done_incomplete(
+                                    "fallback_unavailable", self.fallback_used
                                 )
-                                yield self._done_incomplete("fallback_unavailable")
                             return
                         continue
 
                     await self._incomplete(plan, "upstream_error")
                     if not self.terminal_sent:
                         self.terminal_sent = True
-                        yield self._error("upstream_error", str(exc))
-                        yield self._done_incomplete("upstream_error")
+                        yield self.frames.error("upstream_error", str(exc))
+                        yield self.frames.done_incomplete("upstream_error", self.fallback_used)
                     return
                 except (asyncio.CancelledError, GeneratorExit):
                     await self._cancel(plan)
@@ -172,65 +156,22 @@ class StreamingChat:
                 await self._start_cleanup(target, status=TraceStatus.INTERNAL_ERROR)
             if not self.terminal_sent:
                 self.terminal_sent = True
-                yield self._error(TraceStatus.INTERNAL_ERROR, str(exc))
-                yield self._done_incomplete(TraceStatus.INTERNAL_ERROR)
+                yield self.frames.error(TraceStatus.INTERNAL_ERROR, str(exc))
+                yield self.frames.done_incomplete(TraceStatus.INTERNAL_ERROR, self.fallback_used)
         finally:
             if not self.closed:
                 await self._start_cleanup(self.current or plan, status=TraceStatus.CANCELLED)
 
     # -- ledger ---------------------------------------------------------
 
-    def _plan(self, chosen: Route, attempt_no: int) -> AttemptPlan:
-        price = price_for(chosen.provider, chosen.model)
-        prompt_estimate = estimate_prompt_tokens(self.request.messages)
-        reservation = max_cost_micros(price, prompt_estimate, self.max_output_tokens)
-        return AttemptPlan(
-            route=chosen,
-            provider=self.providers[chosen.provider],
-            price=price,
-            attempt_no=attempt_no,
-            reservation_micros=reservation,
-        )
-
-    async def _run_ledger(self, func, **kwargs: Any):
-        task = asyncio.create_task(run_in_threadpool(func, **kwargs))
-        self.ledger_task = task
-        try:
-            return await asyncio.shield(task)
-        finally:
-            if task.done():
-                self.ledger_task = None
-
-    async def _await_pending_ledger(self) -> None:
-        task = self.ledger_task
-        if task is not None:
-            with suppress(BaseException):
-                await task
-            self.ledger_task = None
-
-    async def _start_cleanup(self, plan: AttemptPlan, *, status: str) -> None:
-        self.closed = True
-        self.cleanup_task = asyncio.create_task(
-            self._cleanup_after_disconnect(plan, status=status)
-        )
-        with suppress(BaseException):
-            await asyncio.shield(self.cleanup_task)
-
     async def _reserve(self, plan: AttemptPlan) -> None:
-        await self._run_ledger(
+        await self.io.run(
             self.ledger.reserve,
-            scope=self.scope,
-            request_id=self.request_id,
-            attempt_no=plan.attempt_no,
-            provider=plan.route.provider,
-            model=plan.route.model,
-            amount_micros=plan.reservation_micros,
-            currency=self.currency,
-            price_version=plan.price.version,
+            **plan.reservation(self.scope, self.request_id, self.currency),
         )
 
     async def _release(self, plan: AttemptPlan) -> None:
-        await self._run_ledger(
+        await self.io.run(
             self.ledger.release,
             request_id=self.request_id,
             attempt_no=plan.attempt_no,
@@ -241,7 +182,7 @@ class StreamingChat:
         plan: AttemptPlan,
         trace: dict[str, Any] | None = None,
     ) -> None:
-        await self._run_ledger(
+        await self.io.run(
             self.ledger.mark_unknown,
             request_id=self.request_id,
             attempt_no=plan.attempt_no,
@@ -261,17 +202,13 @@ class StreamingChat:
             )
             await self._mark_unknown(
                 plan,
-                trace=self._trace_kwargs(
-                    plan, status, 0, incomplete=event.incomplete
-                ),
+                trace=self._trace_kwargs(plan, status, 0, incomplete=event.incomplete),
             )
             self.closed = True
             return
 
-        actual_micros = cost_micros(
-            plan.price, event.prompt_tokens, event.completion_tokens
-        )
-        attempt = await self._run_ledger(
+        actual_micros = cost_micros(plan.price, event.prompt_tokens, event.completion_tokens)
+        attempt = await self.io.run(
             self.ledger.settle,
             request_id=self.request_id,
             attempt_no=plan.attempt_no,
@@ -292,9 +229,7 @@ class StreamingChat:
         if self.closed:
             return
         status = (
-            TraceStatus.PROVIDER_ERROR
-            if reason == "upstream_error"
-            else TraceStatus.OK_INCOMPLETE
+            TraceStatus.PROVIDER_ERROR if reason == "upstream_error" else TraceStatus.OK_INCOMPLETE
         )
         await self._mark_unknown(
             plan,
@@ -307,20 +242,14 @@ class StreamingChat:
             return
         await self._start_cleanup(plan, status=TraceStatus.CANCELLED)
 
-    async def _cleanup_after_disconnect(
-        self, plan: AttemptPlan, *, status: str = TraceStatus.CANCELLED
-    ) -> None:
-        # Wait for an already-started reserve/settle thread before marking
-        # UNKNOWN, otherwise the cleanup can race the insert and leak RESERVED.
-        await self._await_pending_ledger()
-        with suppress(BaseException):
-            await self._run_ledger(
-                self.ledger.mark_unknown,
-                request_id=self.request_id,
-                attempt_no=plan.attempt_no,
-                trace=self._trace_kwargs(plan, status, 0, incomplete=True),
-            )
+    async def _start_cleanup(self, plan: AttemptPlan, *, status: str) -> None:
         self.closed = True
+        await self.io.cleanup(
+            self.ledger.mark_unknown,
+            request_id=self.request_id,
+            attempt_no=plan.attempt_no,
+            trace=self._trace_kwargs(plan, status, 0, incomplete=True),
+        )
 
     def _trace_kwargs(
         self,
@@ -352,71 +281,9 @@ class StreamingChat:
         *,
         incomplete: bool,
     ) -> None:
-        await self._run_ledger(
+        await self.io.run(
             self.ledger.save_trace,
-            **self._trace_kwargs(
-                plan, status, total_cost_micros, incomplete=incomplete
-            ),
-        )
-
-    # -- SSE ------------------------------------------------------------
-
-    def _delta(self, event: StreamEvent) -> str:
-        data: dict[str, Any] = {
-            "request_id": self.request_id,
-            "content": event.content,
-        }
-        if event.tool_call_delta:
-            data["tool_calls"] = event.tool_call_delta
-        return sse("delta", data)
-
-    def _done(self, plan: AttemptPlan, event: StreamEvent) -> str:
-        usage = None
-        if event.usage_source == UsageSource.PROVIDER:
-            usage = {
-                "prompt_tokens": event.prompt_tokens,
-                "completion_tokens": event.completion_tokens,
-            }
-        return sse(
-            "done",
-            {
-                "request_id": self.request_id,
-                "finish_reason": event.finish_reason,
-                "incomplete": event.incomplete,
-                "usage_source": event.usage_source,
-                "usage": usage,
-                "cost": as_float(self.actual_micros),
-                "overage": as_float(self.overage_micros),
-                "provider": plan.route.provider,
-                "model": plan.route.model,
-                "fallback_used": self.fallback_used,
-            },
-        )
-
-    def _done_incomplete(self, reason: str) -> str:
-        return sse(
-            "done",
-            {
-                "request_id": self.request_id,
-                "finish_reason": None,
-                "incomplete": True,
-                "usage_source": UsageSource.UNKNOWN,
-                "usage": None,
-                "cost": 0,
-                "overage": 0,
-                "fallback_used": self.fallback_used,
-                "error": reason,
-            },
-        )
-
-    def _error(self, code: str, message: str) -> str:
-        return sse(
-            "error",
-            {
-                "request_id": self.request_id,
-                "code": code,
-                "message": message,
-            },
+            **self._trace_kwargs(plan, status, total_cost_micros, incomplete=incomplete),
         )
 
     def _elapsed_ms(self) -> int:

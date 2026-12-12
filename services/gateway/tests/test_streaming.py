@@ -9,13 +9,13 @@ from contextlib import suppress
 import pytest
 from fastapi.testclient import TestClient
 
+from app.execution.streaming.engine import StreamingChat
 from app.ledger import Ledger
+from app.ledger.money import to_micros
 from app.main import create_app
-from app.money import to_micros
 from app.providers import FakeProvider, ProviderError, StreamEvent
-from app.router import build_catalog
+from app.routing.router import build_catalog
 from app.schemas import ChatMessage, ChatRequest
-from app.streaming import StreamingChat
 
 
 class SequenceProvider:
@@ -330,3 +330,42 @@ async def test_cancel_during_fallback_reserve_marks_unknown(ledger, scope):
     ]
     assert all(attempt.status != "RESERVED" for attempt in attempts)
     assert any(attempt.status == "UNKNOWN" for attempt in attempts)
+
+
+@pytest.mark.parametrize(("task", "tier"), [("faq_answer", "cheap"), ("ticket_extract", "strong")])
+def test_both_transports_use_the_same_first_attempt_and_budget(ledger, scope, task, tier):
+    """GW-3/GW-6: production routing, reservation and settlement do not depend on transport."""
+    client = make_client(ledger, scope)
+    body = payload(
+        scope, task, max_output_tokens=64, session_id=scope,
+        force_tier="strong" if tier == "cheap" else "cheap",
+    )
+    try:
+        regular = client.post("/v1/chat/completions", json={**body, "stream": False})
+        assert regular.status_code == 200
+        events = parse_events(collect(client, body))
+        assert [kind for kind, _ in events].count("done") == 1
+        done = events[-1][1]
+        assert done["incomplete"] is False
+        ids = [regular.json()["id"], done["request_id"]]
+        assert ids[0] != ids[1]
+        with ledger.pool.connection() as conn:
+            attempts = conn.execute(
+                "SELECT request_id, attempt_no, provider, model, price_version, reserved_micros, "
+                "settled_micros, status FROM attempts WHERE scope = %s", (scope,)
+            ).fetchall()
+        assert {a.pop("request_id") for a in attempts} == set(ids)
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        first = attempts[0]
+        assert first["attempt_no"] == 1 and first["provider"] == tier
+        assert first["status"] == "SETTLED"
+        assert 0 < first["settled_micros"] <= first["reserved_micros"]
+        balance = ledger.balance(scope)
+        assert balance["reserved"] == 0
+        assert to_micros(balance["spent"]) == 2 * first["settled_micros"]
+        assert balance["spent"] <= balance["limit"]
+    finally:
+        with ledger.pool.connection() as conn:
+            conn.execute("DELETE FROM request_traces WHERE session_id = %s", (scope,))
+            conn.execute("DELETE FROM attempts WHERE scope = %s", (scope,))
+            conn.execute("DELETE FROM budgets WHERE scope = %s", (scope,))

@@ -1,4 +1,4 @@
-# Model Patchbay Gateway (M1 + M2)
+# Model Patchbay Gateway
 
 M1: unified non-streaming chat API, two provider adapters (or fake providers),
 PostgreSQL budget ledger, Trace, static task routing.
@@ -6,7 +6,42 @@ PostgreSQL budget ledger, Trace, static task routing.
 M2: SSE streaming, first-content commit point, one pre-content fallback,
 mid-stream incomplete, client cancellation, usage/unknown handling.
 
-Not in M1/M2: Prompt gate, eval harness, business service, shared provider pool/backpressure.
+## Request lifecycle
+
+[Backend architecture and source map](../../docs/01-architecture.md)
+
+1. `app/main.py` wires the HTTP endpoints. `app/admission/checks.py` validates options,
+   checks scope and rejects payment cards before idempotency, billing or SSE.
+2. `app/routing/attempts.py` chooses the route and calculates a reservation for each
+   attempt. The caller must reserve before invoking a provider.
+3. `app/execution/completion.py` manages non-streaming replay, calls and settlement.
+   `app/execution/streaming/engine.py` owns the stream commit point, fallback and cancellation.
+4. `app/ledger/store.py` owns PostgreSQL transactions. Unknown usage stays reserved.
+   The [offline evaluation harness](eval/README.md) runs separately.
+
+## Recovery
+
+The non-streaming path commits the key and reservation together before calling
+the provider. A second transaction commits the attempt, balance, Trace and
+replay snapshot together. An explicit provider failure releases the reservation
+and removes only that request's active claim. Missing usage keeps the reservation
+even when the reply is replayable.
+
+Startup clears legacy claims without a chargeable attempt and moves outstanding
+reservations to UNKNOWN. A key with a possible charge and no snapshot returns
+HTTP 409 with `reconciliation_required` and the original `X-Request-ID`.
+Use the ID to inspect attempt 1. Its Trace may be absent.
+
+- First verify the original worker has stopped and obtain provider billing evidence.
+  Startup can observe reservations belonging to another live instance.
+- For a confirmed unbilled UNKNOWN attempt, `Ledger.release` releases funds
+  and removes the matching in-progress claim. A completed key remains replayable.
+- For a billed UNKNOWN attempt, use `Ledger.settle` with verified usage. Supply
+  the key, original response and Trace together when available. For a legacy
+  SETTLED attempt missing only its replay snapshot, `Ledger.restore_response`
+  checks scope, key, request ID, response shape and attempt state.
+- Without evidence leave the claim blocked. These are internal Python methods.
+  There is no public reconciliation endpoint or automatic provider bill import.
 
 ## Requirements
 
@@ -22,7 +57,10 @@ Not in M1/M2: Prompt gate, eval harness, business service, shared provider pool/
 cd services/gateway
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest
+# Use an existing dedicated PostgreSQL test database.
+GATEWAY_TEST_DATABASE_URL=postgresql://$USER@127.0.0.1:55432/model_patchbay_gateway_test \
+  .venv/bin/pytest -q
+.venv/bin/ruff check app tests
 ```
 
 ## Run
