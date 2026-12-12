@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from psycopg import OperationalError
 
 from app.ledger import Ledger
 from app.main import create_app
@@ -29,6 +30,9 @@ def client(ledger: Ledger, scope: str, provider: FakeProvider) -> Iterator[TestC
             conn.execute("DELETE FROM idempotency_keys WHERE scope = %s", (scope,))
             conn.execute("DELETE FROM attempts WHERE scope = %s", (scope,))
             conn.execute("DELETE FROM budgets WHERE scope = %s", (scope,))
+            assert conn.execute(
+                "SELECT count(*) FROM request_traces WHERE session_id = %s", (scope,)
+            ).fetchone()["count"] == 0
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -139,17 +143,61 @@ def test_unknown_scope_keeps_404_before_guardrail(
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_guardrail_trace_sanitizes_metadata_nul(
-    client: TestClient, stream: bool
+    client: TestClient, scope: str, stream: bool
 ) -> None:
     response = client.post(
         CHAT,
         json={
             "stream": stream,
             "messages": [{"role": "user", "content": "4111111111111111"}],
-            "metadata": {"prompt_version": "bad\u0000value"},
+            "metadata": {"scope": scope, "session_id": scope, "prompt_version": "bad\u0000value"},
         },
     )
     assert response.status_code == 422
     request_id = response.headers["X-Request-ID"]
     trace = client.get(f"/v1/traces/{request_id}").json()
     assert trace["prompt_version"] == "bad\ufffdvalue"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_guardrail_trace_drops_card_copied_into_metadata(
+    client: TestClient, scope: str, stream: bool
+) -> None:
+    response = client.post(CHAT, json={
+        "stream": stream,
+        "messages": [{"role": "user", "content": "4111111111111111"}],
+        "metadata": {"scope": scope, "session_id": scope,
+                     "prompt_version": "private 4111111111111111", "task": "4111111111111111"},
+    })
+    assert response.status_code == 422
+    trace = client.get(f"/v1/traces/{response.headers['X-Request-ID']}").json()
+    assert trace["task"] is None
+    assert trace["prompt_version"] is None
+    assert "4111111111111111" not in str(trace)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_guardrail_still_rejects_when_trace_storage_fails(
+    client: TestClient, ledger: Ledger, scope: str, provider: FakeProvider, stream: bool
+) -> None:
+    before = ledger.balance(scope)
+    with (
+        patch.object(ledger, "save_trace", side_effect=OperationalError("write failed")),
+        patch.object(ledger, "reserve", wraps=ledger.reserve) as reserve,
+        patch.object(ledger, "claim_idempotency", wraps=ledger.claim_idempotency) as claim,
+        patch.object(provider, "chat", wraps=provider.chat) as chat,
+        patch.object(provider, "stream", wraps=provider.stream) as events,
+    ):
+        result = client.post(CHAT, json={
+            "stream": stream,
+            "metadata": {"scope": scope, "session_id": scope},
+            "messages": [{"role": "user", "content": "4111111111111111"}],
+        })
+        assert result.status_code == 422
+        assert result.json() == {"detail": "guardrail_payment_card"}
+        assert "X-Request-ID" not in result.headers
+        reserve.assert_not_called()
+        claim.assert_not_called()
+        chat.assert_not_called()
+        events.assert_not_called()
+    assert ledger.balance(scope) == before
