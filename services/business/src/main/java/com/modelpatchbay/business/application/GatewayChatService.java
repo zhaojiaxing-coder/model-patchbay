@@ -2,6 +2,9 @@ package com.modelpatchbay.business.application;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.modelpatchbay.business.common.MetadataKeys;
+import com.modelpatchbay.business.common.GatewayMetadataKeys;
+import com.modelpatchbay.business.common.GatewayScopes;
+import com.modelpatchbay.business.common.GatewayTask;
 import com.modelpatchbay.business.domain.session.MessageEntity;
 import com.modelpatchbay.business.domain.session.MessageRole;
 import com.modelpatchbay.business.api.session.SendMessageRequest;
@@ -56,12 +59,15 @@ public class GatewayChatService {
                 message.getRole(), message.getContent()
         )));
         gatewayRequest.setMessages(messages);
-        gatewayRequest.getMetadata().put(MetadataKeys.TASK, decision.getTask());
-        gatewayRequest.getMetadata().put(MetadataKeys.SCOPE, MetadataKeys.BUSINESS_SCOPE);
-        gatewayRequest.getMetadata().put(MetadataKeys.SESSION_ID, sessionId);
-        gatewayRequest.getMetadata().put(MetadataKeys.TURN_ID, request.getTurnId());
-        gatewayRequest.getMetadata().put(MetadataKeys.IDEMPOTENCY_KEY, idempotencyKey);
-        gatewayRequest.getMetadata().put(MetadataKeys.MAX_OUTPUT_TOKENS, 256);
+        gatewayRequest.getMetadata().put(
+                GatewayMetadataKeys.TASK,
+                GatewayTask.valueOf(decision.getTask().toUpperCase()).value()
+        );
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.SCOPE, GatewayScopes.BUSINESS);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.SESSION_ID, sessionId);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.TURN_ID, request.getTurnId());
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.IDEMPOTENCY_KEY, idempotencyKey);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.MAX_OUTPUT_TOKENS, 256);
         return gatewayClient.chat(gatewayRequest);
     }
 }

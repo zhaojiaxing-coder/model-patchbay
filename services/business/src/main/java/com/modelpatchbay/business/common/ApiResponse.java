@@ -18,7 +18,7 @@ public class ApiResponse<T> {
     }
 
     public static <T> ApiResponse<T> ok(T data) {
-        return new ApiResponse<>(true, "OK", "ok", data);
+        return new ApiResponse<>(true, ApiCode.OK, "ok", data);
     }
 
     public static <T> ApiResponse<T> error(String code, String message) {

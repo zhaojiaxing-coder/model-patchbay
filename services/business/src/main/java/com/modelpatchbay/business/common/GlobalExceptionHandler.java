@@ -24,7 +24,7 @@ public class GlobalExceptionHandler {
                 .map(error -> error.getField() + ": " + error.getDefaultMessage())
                 .orElse("invalid request");
         return ResponseEntity.badRequest()
-                .body(ApiResponse.error("VALIDATION_ERROR", message));
+                .body(ApiResponse.error(ErrorCode.VALIDATION_ERROR.value(), message));
     }
 
     @ExceptionHandler(BusinessException.class)
@@ -36,7 +36,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DuplicateKeyException.class)
     public ResponseEntity<ApiResponse<Void>> handleDuplicate(DuplicateKeyException exception) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(ApiResponse.error("DUPLICATE_REQUEST", "duplicate request"));
+                .body(ApiResponse.error(ErrorCode.DUPLICATE_REQUEST.value(), "duplicate request"));
     }
 
     @ExceptionHandler(GatewayException.class)
@@ -55,6 +55,6 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleUnexpected(Exception exception) {
         log.error("unhandled business error", exception);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error("INTERNAL_ERROR", "unexpected error"));
+                .body(ApiResponse.error(ErrorCode.INTERNAL_ERROR.value(), "unexpected error"));
     }
 }

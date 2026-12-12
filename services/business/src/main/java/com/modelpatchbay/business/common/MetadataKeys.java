@@ -8,7 +8,7 @@ public final class MetadataKeys {
     public static final String TURN_ID = "turn_id";
     public static final String IDEMPOTENCY_KEY = "idempotency_key";
     public static final String MAX_OUTPUT_TOKENS = "max_output_tokens";
-    public static final String BUSINESS_SCOPE = "business";
+    public static final String BUSINESS_SCOPE = GatewayScopes.BUSINESS;
 
     private MetadataKeys() {
     }

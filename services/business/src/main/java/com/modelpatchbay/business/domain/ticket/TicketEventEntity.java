@@ -3,11 +3,12 @@ package com.modelpatchbay.business.domain.ticket;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.modelpatchbay.business.common.TableNames;
 import java.time.LocalDateTime;
 import lombok.Data;
 
 @Data
-@TableName("ticket_events")
+@TableName(TableNames.TICKET_EVENTS)
 public class TicketEventEntity {
 
     @TableId(type = IdType.INPUT)
