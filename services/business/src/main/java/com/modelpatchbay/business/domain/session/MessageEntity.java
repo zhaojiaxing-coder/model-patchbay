@@ -3,11 +3,12 @@ package com.modelpatchbay.business.domain.session;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.modelpatchbay.business.common.TableNames;
 import java.time.LocalDateTime;
 import lombok.Data;
 
 @Data
-@TableName("messages")
+@TableName(TableNames.MESSAGES)
 public class MessageEntity {
 
     @TableId(type = IdType.INPUT)

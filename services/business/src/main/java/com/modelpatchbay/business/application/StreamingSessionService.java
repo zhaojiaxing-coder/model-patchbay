@@ -4,6 +4,11 @@ import com.modelpatchbay.business.domain.session.*;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.modelpatchbay.business.common.FieldNames;
+import com.modelpatchbay.business.common.JsonFields;
+import com.modelpatchbay.business.common.GatewayMetadataKeys;
+import com.modelpatchbay.business.common.GatewayScopes;
+import com.modelpatchbay.business.common.GatewayTask;
+import com.modelpatchbay.business.common.RequiredField;
 import com.modelpatchbay.business.common.MetadataKeys;
 import com.modelpatchbay.business.common.RequestHash;
 import com.modelpatchbay.business.common.Values;
@@ -212,7 +217,7 @@ public class StreamingSessionService {
                             content.append(event.getContent());
                             emitter.send(SseEmitter.event()
                                     .name("delta")
-                                    .data(Map.of("content", event.getContent())));
+                                    .data(Map.of(JsonFields.CONTENT, event.getContent())));
                         }
                     } else if ("done".equals(event.getKind())) {
                         sawDone = true;
@@ -311,10 +316,10 @@ public class StreamingSessionService {
         try {
             emitter.send(SseEmitter.event()
                     .name("error")
-                    .data(Map.of("code", code, "message", "stream did not complete")));
+                    .data(Map.of(JsonFields.CODE, code, JsonFields.MESSAGE, "stream did not complete")));
             emitter.send(SseEmitter.event()
                     .name("done")
-                    .data(Map.of("incomplete", true)));
+                    .data(Map.of(JsonFields.INCOMPLETE, true)));
         } catch (IOException ignored) {
             // client is gone; turn is already failed
         } finally {
@@ -345,7 +350,7 @@ public class StreamingSessionService {
 
     private void sendDone(SseEmitter emitter, SendMessageResponse response) {
         try {
-            emitter.send(SseEmitter.event().name("done").data(Map.of("response", response)));
+            emitter.send(SseEmitter.event().name("done").data(Map.of(JsonFields.RESPONSE, response)));
         } catch (IOException ignored) {
             // client is gone
         } finally {
@@ -356,9 +361,9 @@ public class StreamingSessionService {
     private void sendError(SseEmitter emitter, String code, String message) {
         try {
             emitter.send(SseEmitter.event().name("error").data(Map.of(
-                    "code", code, "message", message
+                    JsonFields.CODE, code, JsonFields.MESSAGE, message
             )));
-            emitter.send(SseEmitter.event().name("done").data(Map.of("incomplete", true)));
+            emitter.send(SseEmitter.event().name("done").data(Map.of(JsonFields.INCOMPLETE, true)));
         } catch (IOException ignored) {
             // client is gone
         } finally {
@@ -379,11 +384,14 @@ public class StreamingSessionService {
         }
         messages.addAll(history(sessionId));
         gatewayRequest.setMessages(messages);
-        gatewayRequest.getMetadata().put(MetadataKeys.TASK, decision.getTask());
-        gatewayRequest.getMetadata().put(MetadataKeys.SCOPE, MetadataKeys.BUSINESS_SCOPE);
-        gatewayRequest.getMetadata().put(MetadataKeys.SESSION_ID, sessionId);
-        gatewayRequest.getMetadata().put(MetadataKeys.TURN_ID, request.getTurnId());
-        gatewayRequest.getMetadata().put(MetadataKeys.MAX_OUTPUT_TOKENS, 256);
+        gatewayRequest.getMetadata().put(
+                GatewayMetadataKeys.TASK,
+                GatewayTask.valueOf(decision.getTask().toUpperCase()).value()
+        );
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.SCOPE, GatewayScopes.BUSINESS);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.SESSION_ID, sessionId);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.TURN_ID, request.getTurnId());
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.MAX_OUTPUT_TOKENS, 256);
         return gatewayRequest;
     }
 
@@ -456,10 +464,10 @@ public class StreamingSessionService {
     }
 
     private String clarifyText(IntentDecision decision) {
-        if (decision.getRequiredFields().contains(FieldNames.ORDER_ID)) {
+        if (decision.getRequiredFields().contains(RequiredField.ORDER_ID.value())) {
             return "请提供订单号，我帮你处理。";
         }
-        if (decision.getRequiredFields().contains(FieldNames.SUMMARY)) {
+        if (decision.getRequiredFields().contains(RequiredField.SUMMARY.value())) {
             return "请补充具体问题和错误信息。";
         }
         return "请补充更多信息。";

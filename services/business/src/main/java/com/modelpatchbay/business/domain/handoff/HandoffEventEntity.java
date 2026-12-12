@@ -3,11 +3,12 @@ package com.modelpatchbay.business.domain.handoff;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.modelpatchbay.business.common.TableNames;
 import java.time.LocalDateTime;
 import lombok.Data;
 
 @Data
-@TableName("handoff_events")
+@TableName(TableNames.HANDOFF_EVENTS)
 public class HandoffEventEntity {
 
     @TableId(type = IdType.INPUT)

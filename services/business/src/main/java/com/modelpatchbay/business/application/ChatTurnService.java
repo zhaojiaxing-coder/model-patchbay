@@ -6,6 +6,10 @@ import com.modelpatchbay.business.domain.ticket.*;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.modelpatchbay.business.common.BusinessException;
 import com.modelpatchbay.business.common.FieldNames;
+import com.modelpatchbay.business.common.ErrorCode;
+import com.modelpatchbay.business.common.GatewayMetadataKeys;
+import com.modelpatchbay.business.common.GatewayScopes;
+import com.modelpatchbay.business.common.RequiredField;
 import com.modelpatchbay.business.common.Ids;
 import com.modelpatchbay.business.common.MetadataKeys;
 import com.modelpatchbay.business.common.RequestHash;
@@ -265,7 +269,9 @@ public class ChatTurnService {
     private SessionEntity requireSession(String sessionId) {
         SessionEntity session = sessionMapper.selectById(sessionId);
         if (session == null) {
-            throw new BusinessException(HttpStatus.NOT_FOUND, "SESSION_NOT_FOUND", "session not found");
+            throw new BusinessException(
+                    HttpStatus.NOT_FOUND, ErrorCode.SESSION_NOT_FOUND.value(), "session not found"
+            );
         }
         return session;
     }
@@ -287,12 +293,12 @@ public class ChatTurnService {
         }
         messages.addAll(history(sessionId));
         gatewayRequest.setMessages(messages);
-        gatewayRequest.getMetadata().put(MetadataKeys.TASK, decision.getTask());
-        gatewayRequest.getMetadata().put(MetadataKeys.SCOPE, MetadataKeys.BUSINESS_SCOPE);
-        gatewayRequest.getMetadata().put(MetadataKeys.SESSION_ID, sessionId);
-        gatewayRequest.getMetadata().put(MetadataKeys.TURN_ID, request.getTurnId());
-        gatewayRequest.getMetadata().put(MetadataKeys.IDEMPOTENCY_KEY, idempotencyKey);
-        gatewayRequest.getMetadata().put(MetadataKeys.MAX_OUTPUT_TOKENS, 256);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.TASK, decision.getTask());
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.SCOPE, GatewayScopes.BUSINESS);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.SESSION_ID, sessionId);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.TURN_ID, request.getTurnId());
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.IDEMPOTENCY_KEY, idempotencyKey);
+        gatewayRequest.getMetadata().put(GatewayMetadataKeys.MAX_OUTPUT_TOKENS, 256);
         return gatewayClient.chat(gatewayRequest);
         */
     }
@@ -344,10 +350,10 @@ public class ChatTurnService {
     }
 
     private String clarifyText(IntentDecision decision) {
-        if (decision.getRequiredFields().contains(FieldNames.ORDER_ID)) {
+        if (decision.getRequiredFields().contains(RequiredField.ORDER_ID.value())) {
             return "请提供订单号，我帮你处理。";
         }
-        if (decision.getRequiredFields().contains(FieldNames.SUMMARY)) {
+        if (decision.getRequiredFields().contains(RequiredField.SUMMARY.value())) {
             return "请补充具体问题和错误信息。";
         }
         return "请补充更多信息。";
