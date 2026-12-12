@@ -1,6 +1,6 @@
-# M3 Evaluation Harness
+# 业务回放与网关对照
 
-M3 的目标是建立可复跑的评测闭环，M4 的 Java 业务服务接入后复用同一 runner。
+业务回放通过 Java HTTP API 观测真实动作。网关对照在进程内固定档位或使用 Python 规则。两者复用样本格式与评分函数。
 
 **80 只是初始估计，不是目标。** 数据集按真实+主流客服场景覆盖决定；当前 seed 只有 22 段，结论一律视为探索性。
 
@@ -29,14 +29,15 @@ eval/
 ├── manifest.json          # 来源、License、再分发约束
 ├── schema.py              # Conversation / Turn / TicketFields
 ├── loaders/crosswoz.py    # CrossWOZ -> schema
-├── policy.py              # M3 的 rule / multi_signal policy（M4 替换为 Java）
+├── policy.py              # 网关对照的 rule / multi_signal policy
+├── business.py            # Java API 回放和副作用检查
 ├── runner.py              # 逐轮调用网关，记录动作/成本/Trace
 ├── scorer.py              # 按动作分母、成本、延迟、失败样本
 ├── run.py                 # CLI
 └── datasets/seed/         # 可提交的真实/改写 seed
 ```
 
-## 运行
+## 网关对照
 
 ```bash
 ./scripts/dev-postgres.sh start
@@ -54,7 +55,7 @@ cd services/gateway
 - `force_tier` 只在 `create_app(eval_mode=True)` 下生效，生产默认忽略；
 - 真实 Provider 通过 `GATEWAY_CHEAP_*` / `GATEWAY_STRONG_*` 环境变量接入；未配置时使用 FakeProvider。
 
-## FakeProvider 冒烟模式
+## 网关对照的 FakeProvider 冒烟模式
 
 如果两个 Provider 都是 FakeProvider，报告会标注 **Smoke mode**：
 
@@ -70,16 +71,23 @@ cd services/gateway
 - answer hit rate（有参考答案的 turn）；
 - support < 30 标记 `exploratory`；不报告“显著提升”。
 
-## M4 接口契约
+## Java 业务回放
 
-`TurnResult` 已预留 M4 字段：
+使用独立 PostgreSQL 测试库，启动 [Python 网关](../README.md) 和 [Java 业务服务](../../business/README.md)。网关不配置两档 Provider 的地址和密钥即可使用 FakeProvider。回放会真实写入会话、工单、转人工事件和账本，使用服务端的 Provider 和 business 预算。不要指向生产环境。
 
-- `session_id` / `turn_id` / `idempotency_key`
-- `ticket_count` / `ticket_fields`
-- `handoff_state`
-- `business_trace_id`
+在 `services/gateway` 下执行以下命令。
 
-M3 只填 `session_id`、`turn_id`、`idempotency_key`，工单/转人工字段保持空值；M4 的 Java API 必须填这些字段并让 runner 断言副作用。
+```bash
+.venv/bin/python -m eval.business --base-url http://127.0.0.1:8080 --strict \
+  --output eval/reports/business.md
+.venv/bin/python -m eval.business --base-url http://127.0.0.1:8080 \
+  --dataset eval/datasets/seed --output eval/reports/business-seed.md
+```
+
+- 默认的 [5 段手写契约样本](datasets/business/contracts.jsonl) 共 10 个用户轮，覆盖 FAQ 引用、补充后命中、连续无资料转人工、缺订单号追问、草稿、主动转人工和拒答。每段创建新会话，只提交用户文本、从 1 起的用户轮次和随机幂等键。每轮回读持久化响应与当前会话。消息的 `ticketCount` 表示本轮关联数，会话的计数等于截至当前出现的不同工单数。草稿另读工单详情，回答按请求 ID 回读 Trace 并核对会话。
+- 执行或协议错误总是以非零状态退出。`--strict` 也会因最终动作、逐轮动作、标注字段、预期资料 ID 不符，或费用未知、跳过轮次而失败。转人工之后停止发消息，单列由转人工和错误导致的跳过轮数。无来源标注时不判断相关性。标签只参与评分。
+- JSON 保留脱敏后的观测信息，包括会话、业务和网关请求 ID、决策原因、来源 ID 和耗时。报告不写消息原文、回复或工单字段值。P95 只计消息 POST。已知成本汇总成功 Trace 的人民币费用，UNKNOWN 单列，费用不齐时不报平均值。超额时 Trace 金额可能高于实际预算扣减。
+- 最终动作按最后执行的动作与会话标签比较。工单字段 F1 按最后一张草稿中有标注的字段做精确匹配。来源命中要求包含全部预期 ID，不能证明回答逐句有依据。seed 中 CrossWOZ 的任务领域与演示知识库不同，提前转人工会降低覆盖率。两套小样本均仅作探索或回归，不能代表真实模型效果。
 
 ## 扩展规则
 
