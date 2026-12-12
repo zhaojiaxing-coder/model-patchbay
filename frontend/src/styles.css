@@ -36,6 +36,8 @@ textarea {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 18px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .brand {
@@ -120,6 +122,7 @@ h1 {
   gap: 10px;
   align-items: center;
   margin: 14px 0;
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: #6b7784;
 }
@@ -152,6 +155,7 @@ h1 {
 .bubble p {
   margin: 4px 0 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .bubble-role {
@@ -214,7 +218,7 @@ h1 {
 .ticket-card dl > div,
 .trace-card dl > div {
   display: grid;
-  grid-template-columns: 120px 1fr;
+  grid-template-columns: 120px minmax(0, 1fr);
   gap: 10px;
   font-size: 13px;
 }
@@ -233,6 +237,7 @@ dd {
   display: flex;
   gap: 8px;
   justify-content: flex-end;
+  flex-wrap: wrap;
   margin-top: 12px;
 }
 
@@ -243,6 +248,13 @@ button {
   border-radius: 8px;
   padding: 8px 14px;
   cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #165dbb;
+  outline-offset: 2px;
 }
 
 button:disabled {
@@ -280,13 +292,18 @@ button.ghost {
 }
 
 .composer textarea,
-.trace-form input {
+.trace-form input,
+.ticket-card input {
   width: 100%;
+  min-width: 0;
   border: 1px solid #cbd4dd;
   border-radius: 10px;
   padding: 10px 12px;
-  resize: vertical;
   background: #fff;
+}
+
+.composer textarea {
+  resize: vertical;
 }
 
 .trace-form {
@@ -297,6 +314,41 @@ button.ghost {
 
 .trace-form input {
   flex: 1;
+}
+
+.trace-form button {
+  flex: none;
+}
+
+.trace-history h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.trace-history ul {
+  display: grid;
+  gap: 6px;
+  max-height: 13rem;
+  overflow-y: auto;
+  margin: 8px 0 14px;
+  padding: 3px;
+  list-style: none;
+}
+
+.trace-history li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.trace-history .trace-id {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.trace-history .trace-id[aria-pressed='true'] {
+  background: #e5f0ff;
+  border-color: #165dbb;
 }
 
 .gateway-panel {
@@ -315,12 +367,30 @@ button.ghost {
     padding: 14px 10px 32px;
   }
 
+  .chat-panel,
+  .gateway-panel {
+    padding: 12px;
+  }
+
+  button {
+    min-height: 44px;
+  }
+
+  .panel-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .bubble {
     max-width: 92%;
   }
 
-  .ticket-card dl > div,
+  .ticket-card dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
   .trace-card dl > div {
-    grid-template-columns: 90px 1fr;
+    grid-template-columns: 76px minmax(0, 1fr);
   }
 }

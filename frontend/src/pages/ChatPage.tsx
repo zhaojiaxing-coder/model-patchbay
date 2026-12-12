@@ -2,23 +2,34 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   asSendMessageResponse,
-  cancelTicket,
-  confirmTicket,
   createSession,
   requestHandoff,
   streamMessage,
 } from '../api/client'
+import { TicketCard } from '../components/TicketCard'
 import type { Action } from '../types'
 
-type Status = 'idle' | 'sending' | 'streaming' | 'completed' | 'incomplete' | 'error'
+const statusText = {
+  idle: '等待输入',
+  sending: '正在创建会话',
+  streaming: '正在回复',
+  completed: '回复完成',
+  incomplete: '回复未完成',
+  cancelled: '已停止回复',
+  error: '请求失败',
+}
+
+type Status = keyof typeof statusText
+const PAYMENT_CARD_CODE = 'guardrail_payment_card'
 
 interface Message {
   role: 'user' | 'assistant'
   content: string
   action?: Action
+  incomplete?: boolean
 }
 
-export function ChatPage() {
+export function ChatPage({ onTrace }: { onTrace?: (id: string) => void }) {
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
@@ -26,37 +37,47 @@ export function ChatPage() {
   const [error, setError] = useState<string | null>(null)
   const [ticketFields, setTicketFields] = useState<Record<string, unknown> | null>(null)
   const [ticketId, setTicketId] = useState<string | null>(null)
-  const [ticketStatus, setTicketStatus] = useState<string | null>(null)
   const [handoffState, setHandoffState] = useState('none')
+  const [handoffPending, setHandoffPending] = useState(false)
+  const handoffPendingRef = useRef(false)
   const [requestId, setRequestId] = useState<string | null>(null)
 
   const turnRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
-  const sessionRef = useRef<string | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    let mounted = true
     createSession()
       .then((response) => {
+        if (!mounted) return
         setSessionId(response.sessionId)
-        sessionRef.current = response.sessionId
         setStatus('idle')
       })
       .catch((reason) => {
-        setError(reason instanceof Error ? reason.message : String(reason))
+        if (!mounted) return
+        setError(`会话创建失败，请刷新后重试。${reason instanceof Error ? reason.message : ''}`)
         setStatus('error')
       })
+
+    return () => {
+      mounted = false
+      abortRef.current?.abort()
+    }
   }, [])
 
   const handoffActive = handoffState !== 'none'
 
   async function send() {
     const text = input.trim()
-    const sid = sessionRef.current
-    if (!text || !sid || status === 'streaming' || handoffActive) {
+    if (!text || !sessionId || abortRef.current || handoffActive || handoffPendingRef.current) {
       return
     }
     const turnId = turnRef.current + 1
     const idempotencyKey = crypto.randomUUID()
+    const controller = new AbortController()
+    abortRef.current = controller
     setInput('')
     setError(null)
     setStatus('streaming')
@@ -66,52 +87,72 @@ export function ChatPage() {
       { role: 'assistant', content: '' },
     ])
 
-    const controller = new AbortController()
-    abortRef.current = controller
+    let partial = ''
+    let terminal: Record<string, unknown> | undefined
+    let streamError: ApiError | undefined
     try {
       await streamMessage(
-        sid,
+        sessionId,
         { turnId, content: text, idempotencyKey },
         (event) => {
           if (event.event === 'delta') {
             const chunk = String(event.data.content ?? '')
+            partial += chunk
             setMessages((previous) => appendToLastAssistant(previous, chunk))
           } else if (event.event === 'error') {
-            setError(String(event.data.message ?? event.data.code ?? 'stream error'))
-          } else if (event.event === 'done') {
-            if (event.data.incomplete) {
-              setStatus('incomplete')
-              return
-            }
-            const response = asSendMessageResponse(
-              (event.data.response ?? {}) as Record<string, unknown>,
+            streamError = new ApiError(
+              200, String(event.data.code ?? 'STREAM_ERROR'),
+              String(event.data.message ?? '回复中断。'),
             )
-            setMessages((previous) => replaceLastAssistant(previous, response.reply))
-            setTicketFields(response.ticketFields ?? null)
-            setTicketId(response.ticketId ?? null)
-            setTicketStatus(null)
-            setHandoffState(response.handoffState ?? 'none')
-            setRequestId(response.gatewayRequestId ?? null)
-            if (response.gatewayRequestId) {
-              localStorage.setItem('lastGatewayRequestId', response.gatewayRequestId)
-            }
-            setStatus('completed')
-            turnRef.current = turnId
+          } else if (event.event === 'done') {
+            terminal = event.data
           }
         },
         controller.signal,
       )
-    } catch (reason) {
-      if ((reason as Error).name === 'AbortError') {
-        setStatus('idle')
-        return
+      if (streamError) throw streamError
+      const result = terminal?.response
+      if (terminal?.incomplete || !result || typeof result !== 'object' ||
+          !('reply' in result) || typeof result.reply !== 'string') {
+        throw new ApiError(200, 'STREAM_INCOMPLETE', '回答未完成，请重试。')
       }
-      setError(
-        reason instanceof ApiError ? `${reason.code}: ${reason.message}` : String(reason),
-      )
-      setStatus('error')
+      const response = asSendMessageResponse(result as Record<string, unknown>)
+      setMessages((previous) => replaceLastAssistant(previous, response.reply))
+      setTicketFields(response.ticketFields ?? null)
+      setTicketId(response.ticketId ?? null)
+      setHandoffState(response.handoffState ?? 'none')
+      setRequestId(response.gatewayRequestId ?? null)
+      if (response.gatewayRequestId) onTrace?.(response.gatewayRequestId)
+      setStatus('completed')
+      turnRef.current = turnId
+    } catch (reason) {
+      const failure = streamError ?? reason
+      const blocked = failure instanceof ApiError && failure.code === PAYMENT_CARD_CODE
+      setInput(input)
+      setMessages((previous) => {
+        if (blocked || !partial) return previous.slice(0, -2)
+        return [...previous.slice(0, -1), { role: 'assistant', content: partial, incomplete: true }]
+      })
+      if (controller.signal.aborted) {
+        setStatus('cancelled')
+      } else if (blocked) {
+        setError('消息包含银行卡号。请删除银行卡号后重试。')
+        setStatus('error')
+      } else if (partial || streamError ||
+          (failure instanceof ApiError && failure.code === 'STREAM_INCOMPLETE')) {
+        setError('回答未完成，请重试。')
+        setStatus('incomplete')
+      } else {
+        setError(failure instanceof Error ? `发送失败，请重试。${failure.message}` : '发送失败，请重试。')
+        setStatus('error')
+      }
     } finally {
       abortRef.current = null
+      const active = document.activeElement
+      if (!inputRef.current?.closest('[hidden]') &&
+          (active === document.body || composerRef.current?.contains(active))) {
+        inputRef.current?.focus()
+      }
     }
   }
 
@@ -119,29 +160,16 @@ export function ChatPage() {
     abortRef.current?.abort()
   }
 
-  async function decideTicket(action: 'confirm' | 'cancel') {
-    if (!ticketId) {
-      return
-    }
-    try {
-      const view =
-        action === 'confirm'
-          ? await confirmTicket(ticketId, `ui-confirm-${crypto.randomUUID()}`)
-          : await cancelTicket(ticketId, `ui-cancel-${crypto.randomUUID()}`)
-      setTicketStatus(view.status)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
-    }
-  }
-
   async function handoff() {
-    const sid = sessionRef.current
-    if (!sid) {
+    if (!sessionId || abortRef.current || handoffPendingRef.current || handoffActive) {
       return
     }
+    handoffPendingRef.current = true
+    setHandoffPending(true)
+    setError(null)
     try {
       const response = await requestHandoff(
-        sid,
+        sessionId,
         turnRef.current + 1,
         '用户请求转人工',
         `ui-handoff-${crypto.randomUUID()}`,
@@ -153,6 +181,9 @@ export function ChatPage() {
       ])
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      handoffPendingRef.current = false
+      setHandoffPending(false)
     }
   }
 
@@ -164,12 +195,12 @@ export function ChatPage() {
             <h1>Model Patchbay</h1>
             <p className="muted">客服会话 · 流式回复 · 草稿工单</p>
           </div>
-          <span className={`status status-${status}`}>{status}</span>
+          <span role="status" className={`status status-${status}`}>{statusText[status]}</span>
         </header>
 
         <div className="session-line">
           <span>session</span>
-          <code>{sessionId ?? 'creating…'}</code>
+          <code>{sessionId ?? (status === 'sending' ? '创建中…' : '未连接')}</code>
           {requestId && <span className="muted">trace: {requestId}</span>}
         </div>
 
@@ -181,49 +212,29 @@ export function ChatPage() {
             <article key={index} className={`bubble bubble-${message.role}`}>
               <span className="bubble-role">{message.role === 'user' ? '你' : 'AI'}</span>
               <p>{message.content || '…'}</p>
+              {message.incomplete && <span className="action-tag">未完成</span>}
               {message.action && <span className="action-tag">{message.action}</span>}
             </article>
           ))}
         </div>
 
-        {ticketFields && (
-          <div className="ticket-card">
-            <div className="ticket-head">
-              <strong>工单</strong>
-              <span>{ticketStatus ?? 'DRAFT'}</span>
-            </div>
-            <dl>
-              {Object.entries(ticketFields).map(([key, value]) => (
-                <div key={key}>
-                  <dt>{key}</dt>
-                  <dd>{value == null ? '—' : String(value)}</dd>
-                </div>
-              ))}
-            </dl>
-            {ticketId && !ticketStatus && (
-              <div className="ticket-actions">
-                <button type="button" onClick={() => decideTicket('confirm')}>
-                  确认草稿
-                </button>
-                <button type="button" className="ghost" onClick={() => decideTicket('cancel')}>
-                  取消
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+        {ticketFields && <TicketCard key={ticketId} ticketId={ticketId} fields={ticketFields} />}
 
         {handoffState !== 'none' && (
           <p className="handoff">转人工状态：{handoffState}</p>
         )}
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
 
-        <div className="composer">
+        <div className="composer" ref={composerRef}>
           <textarea
+            ref={inputRef}
+            aria-label="客户消息"
+            readOnly={status === 'streaming'}
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (event.key === 'Enter' && !event.shiftKey &&
+                  !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault()
                 void send()
               }
@@ -237,19 +248,19 @@ export function ChatPage() {
               type="button"
               className="ghost"
               onClick={handoff}
-              disabled={handoffActive}
+              disabled={!sessionId || handoffActive || handoffPending || status === 'streaming'}
             >
-              转人工
+              {handoffPending ? '正在转接…' : '转人工'}
             </button>
             {status === 'streaming' ? (
-              <button type="button" onClick={cancel}>
+              <button type="button" aria-label="停止生成" onClick={cancel}>
                 停止
               </button>
             ) : (
               <button
                 type="button"
                 onClick={send}
-                disabled={!input.trim() || handoffActive}
+                disabled={!sessionId || !input.trim() || handoffActive || handoffPending}
               >
                 发送
               </button>

@@ -1,6 +1,6 @@
 # M5：流式前端与网关面板
 
-M5 把 M1–M4 的能力接到一个可操作的界面上：客服聊天页消费 SSE，草稿工单可确认/取消，转人工后停止对话；网关面板展示真实 Trace。
+M5 把 M1–M4 的能力接到一个可操作的界面上：客服聊天页消费 SSE，草稿工单可在本地编辑并确认/取消，转人工后停止对话；网关面板展示真实 Trace。
 
 ## 边界
 
@@ -46,6 +46,12 @@ Python 网关（路由、SSE、回退、账本、Trace）
 
 正常流只发一个 `done(response)`；失败流发 `error` 后发 `done(incomplete)`。
 
+### `POST /api/tickets/{ticketId}/confirm`
+
+前端发送 `{ idempotencyKey, fields }`。在当前 Java 实现中，确认只更新状态，
+提交的 `fields` 不写入工单。页面以返回的字段为准，发现编辑未保存时会提示。
+取消继续使用 `{ idempotencyKey }`。
+
 ### `GET /api/traces/{requestId}`
 
 代理 Python 网关的 Trace，返回 `request_id / task / route_reason / provider / model / cost / latency_ms`。面板只展示真实 Trace，不生成演示数据。
@@ -64,9 +70,9 @@ Python 网关（路由、SSE、回退、账本、Trace）
 ## 前端
 
 - `ChatPage`：流式 delta 累积、工单卡片、确认/取消、转人工后禁用输入。
-- `GatewayPage`：输入 request_id 或读取最近一次请求，展示真实 Trace。
-- `App`：两个页面常驻、隐藏切换，避免切 tab 重建会话。
-- SSE parser 支持跨 chunk、多帧、CRLF、UTF-8 中文和尾部未空行帧。
+- `GatewayPage`：输入 request_id 或选择最近请求，展示真实 Trace。浏览器仅保留最近 20 条请求 ID，可逐条移除。
+- `App`：聊天页保持挂载，切 tab 保留会话和流式请求。网关面板打开时查询最近请求。
+- SSE parser 支持跨 chunk、多帧、CRLF、UTF-8 中文和尾部未空行帧。缺少 `done` 的 EOF 视为断流。
 
 ## 运行
 
@@ -99,13 +105,13 @@ npm run dev
 ## 验证
 
 - Java：`mvn -q test`，18 个测试，覆盖流式取消竞态、响应体关闭、读阻塞关闭、完成/取消终态。
-- 前端：`npm run test`（SSE parser 2 项）、`npm run build`（tsc + Vite）。
+- 前端：`npm run test`（SSE parser、API 客户端和 DOM 页面行为）、`npm run build`（tsc + Vite）。
 - 浏览器 smoke：流式回复、工单确认、转人工禁用输入、网关面板 Trace、切 tab 保持会话。
 - 手动截图：`m5-chat.png`（本地 scratch，未入库）。
 
 ## 不在 M5
 
 - 登录/RBAC、生产 TLS、PII 脱敏。
-- 多轮 Trace 历史列表、分页、归档。
+- 服务端 Trace 列表接口、分页、归档。
 - 真实模型对比报告的在线图表；评测报告仍由 M3 CLI 生成。
 - 完整坐席工作台。

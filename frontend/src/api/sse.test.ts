@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { parseSse } from './sse'
 
-function responseFrom(chunks: string[]): Response {
+function responseFrom(chunks: (string | Uint8Array)[]): Response {
   const encoder = new TextEncoder()
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk))
+        controller.enqueue(typeof chunk === 'string' ? encoder.encode(chunk) : chunk)
       }
       controller.close()
     },
@@ -14,7 +14,7 @@ function responseFrom(chunks: string[]): Response {
   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
 }
 
-async function collect(chunks: string[]) {
+async function collect(chunks: (string | Uint8Array)[]) {
   const events = []
   for await (const event of parseSse(responseFrom(chunks))) {
     events.push(event)
@@ -54,4 +54,24 @@ describe('parseSse', () => {
     expect(events.map((event) => event.event)).toEqual(['delta', 'error'])
     expect(events[1].data).toEqual({ code: 'X', message: 'bad' })
   })
+})
+
+it('treats non-object data as an invalid frame instead of a successful done', async () => {
+  expect(await collect(['event: done\ndata: null\n\n'])).toEqual([
+    { event: 'error', data: { code: 'INVALID_SSE', message: '流式响应格式无效。' } },
+  ])
+})
+
+it('decodes split UTF-8 bytes and accepts a complete frame without a final blank line', async () => {
+  const bytes = new TextEncoder().encode('退款')
+  expect(await collect([
+    'event: delta\r\ndata: {"content":"',
+    bytes.slice(0, 1),
+    bytes.slice(1),
+    '"}\r',
+    '\n\r\nevent: done\r\ndata: {"incomplete":false}',
+  ])).toEqual([
+    { event: 'delta', data: { content: '退款' } },
+    { event: 'done', data: { incomplete: false } },
+  ])
 })

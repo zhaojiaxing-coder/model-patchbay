@@ -40,15 +40,19 @@ export function createSession(): Promise<{ sessionId: string; status: string }> 
   })
 }
 
-export function getTrace(requestId: string): Promise<Trace> {
-  return request(`/api/traces/${encodeURIComponent(requestId)}`)
+export function getTrace(requestId: string, signal?: AbortSignal): Promise<Trace> {
+  return request(`/api/traces/${encodeURIComponent(requestId)}`, { signal })
 }
 
-export function confirmTicket(ticketId: string, idempotencyKey: string): Promise<TicketView> {
+export function confirmTicket(
+  ticketId: string,
+  idempotencyKey: string,
+  fields: TicketView['fields'],
+): Promise<TicketView> {
   return request(`/api/tickets/${encodeURIComponent(ticketId)}/confirm`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idempotencyKey }),
+    body: JSON.stringify({ idempotencyKey, fields }),
   })
 }
 
@@ -95,7 +99,13 @@ export async function streamMessage(
   }
   for await (const event of parseSse(response)) {
     onEvent(event)
+    if (event.event === 'done') {
+      return
+    }
   }
+
+  signal?.throwIfAborted()
+  throw new ApiError(response.status, 'STREAM_INCOMPLETE', '回复连接提前关闭，回答未完成。')
 }
 
 export function asSendMessageResponse(data: Record<string, unknown>): SendMessageResponse {
