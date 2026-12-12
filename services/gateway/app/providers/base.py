@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ..enums import UsageSource
 from ..schemas import ChatMessage
 
 
@@ -13,7 +14,7 @@ class ProviderResult:
     model: str
     prompt_tokens: int
     completion_tokens: int
-    usage_source: str = "provider"
+    usage_source: str = UsageSource.PROVIDER
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,7 @@ class StreamEvent:
     finish_reason: str | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    usage_source: str = "unknown"
+    usage_source: str = UsageSource.UNKNOWN
     incomplete: bool = False
     visible: bool = False  # non-empty text or tool arguments; role/id/name don't count
 

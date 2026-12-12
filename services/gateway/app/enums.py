@@ -1,0 +1,38 @@
+from enum import StrEnum
+
+
+class Tier(StrEnum):
+    CHEAP = "cheap"
+    STRONG = "strong"
+
+
+class Task(StrEnum):
+    FAQ_ANSWER = "faq_answer"
+    TICKET_EXTRACT = "ticket_extract"
+    INTENT = "intent"
+
+
+class TraceStatus(StrEnum):
+    OK = "ok"
+    OK_INCOMPLETE = "ok_incomplete"
+    OK_UNKNOWN_USAGE = "ok_unknown_usage"
+    INCOMPLETE_UNKNOWN_USAGE = "incomplete_unknown_usage"
+    PROVIDER_ERROR = "provider_error"
+    INTERNAL_ERROR = "internal_error"
+    CANCELLED = "cancelled"
+    UPSTREAM_ERROR = "upstream_error"
+    MISSING_DONE = "missing_done"
+    FALLBACK_UNAVAILABLE = "fallback_unavailable"
+
+
+class AttemptStatus(StrEnum):
+    RESERVED = "RESERVED"
+    SETTLED = "SETTLED"
+    RELEASED = "RELEASED"
+    UNKNOWN = "UNKNOWN"
+
+
+class UsageSource(StrEnum):
+    PROVIDER = "provider"
+    ESTIMATED = "estimated"
+    UNKNOWN = "unknown"

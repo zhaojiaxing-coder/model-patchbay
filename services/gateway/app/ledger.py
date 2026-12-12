@@ -8,6 +8,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from .enums import AttemptStatus
 from .money import as_float
 
 SCHEMA = [
@@ -277,9 +278,9 @@ class Ledger:
                     "SELECT * FROM attempts WHERE request_id = %s AND attempt_no = %s FOR UPDATE",
                     (request_id, attempt_no),
                 ).fetchone()
-                if attempt["status"] == "SETTLED":
+                if attempt["status"] == AttemptStatus.SETTLED:
                     return self._to_attempt(attempt)
-                if attempt["status"] not in ("RESERVED", "UNKNOWN"):
+                if attempt["status"] not in (AttemptStatus.RESERVED, AttemptStatus.UNKNOWN):
                     raise AttemptStateError(
                         f"cannot settle attempt in status {attempt['status']}"
                     )
@@ -329,7 +330,7 @@ class Ledger:
                     "SELECT * FROM attempts WHERE request_id = %s AND attempt_no = %s FOR UPDATE",
                     (request_id, attempt_no),
                 ).fetchone()
-                if attempt["status"] == "SETTLED":
+                if attempt["status"] == AttemptStatus.SETTLED:
                     return self._to_attempt(attempt)
                 conn.execute(
                     "UPDATE attempts SET status = 'UNKNOWN', updated_at = %s "
@@ -361,9 +362,9 @@ class Ledger:
                     "SELECT * FROM attempts WHERE request_id = %s AND attempt_no = %s FOR UPDATE",
                     (request_id, attempt_no),
                 ).fetchone()
-                if attempt["status"] == "RELEASED":
+                if attempt["status"] == AttemptStatus.RELEASED:
                     return self._to_attempt(attempt)
-                if attempt["status"] not in ("RESERVED", "UNKNOWN"):
+                if attempt["status"] not in (AttemptStatus.RESERVED, AttemptStatus.UNKNOWN):
                     raise AttemptStateError(
                         f"cannot release attempt in status {attempt['status']}"
                     )

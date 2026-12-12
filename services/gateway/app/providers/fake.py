@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+from ..enums import UsageSource
 from ..schemas import ChatMessage
 from .base import ProviderError, ProviderResult, StreamEvent
 
@@ -15,7 +16,7 @@ class FakeProvider:
         fail_times: int = 0,
         fail_after_chunks: int | None = None,
         omit_done: bool = False,
-        usage_source: str = "provider",
+        usage_source: str = UsageSource.PROVIDER,
     ) -> None:
         self.name = name
         self.fail_times = fail_times

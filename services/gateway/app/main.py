@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from .config import settings
+from .enums import AttemptStatus, Task, Tier, TraceStatus, UsageSource
 from .ledger import (
     CurrencyMismatch,
     InsufficientBudget,
@@ -38,16 +39,16 @@ def build_providers() -> dict[str, Provider]:
     cheap_base = os.getenv("GATEWAY_CHEAP_BASE_URL")
     cheap_key = os.getenv("GATEWAY_CHEAP_API_KEY")
     if cheap_base and cheap_key:
-        providers["cheap"] = OpenAICompatibleProvider("cheap", cheap_base, cheap_key)
+        providers[Tier.CHEAP] = OpenAICompatibleProvider(Tier.CHEAP, cheap_base, cheap_key)
     else:
-        providers["cheap"] = FakeProvider("cheap")
+        providers[Tier.CHEAP] = FakeProvider(Tier.CHEAP)
 
     strong_base = os.getenv("GATEWAY_STRONG_BASE_URL")
     strong_key = os.getenv("GATEWAY_STRONG_API_KEY")
     if strong_base and strong_key:
-        providers["strong"] = OpenAICompatibleProvider("strong", strong_base, strong_key)
+        providers[Tier.STRONG] = OpenAICompatibleProvider(Tier.STRONG, strong_base, strong_key)
     else:
-        providers["strong"] = FakeProvider("strong")
+        providers[Tier.STRONG] = FakeProvider(Tier.STRONG)
 
     return providers
 
@@ -80,7 +81,7 @@ def create_app(
         # reservation is visible to reconciliation instead of leaking forever.
         open_attempts = await run_in_threadpool(ledger.recover_open_attempts)
         for attempt in open_attempts:
-            if attempt.status == "RESERVED":
+            if attempt.status == AttemptStatus.RESERVED:
                 await run_in_threadpool(
                     ledger.mark_unknown,
                     request_id=attempt.request_id,
@@ -115,14 +116,14 @@ def create_app(
 
     @app.post("/v1/chat/completions", response_model=ChatResponse)
     async def chat_completions(request: ChatRequest):
-        task = str(request.metadata.get("task", "faq_answer"))
+        task = str(request.metadata.get("task", Task.FAQ_ANSWER))
         scope = str(request.metadata.get("scope", settings.default_scope))
         prompt_version = str(
             request.metadata.get("prompt_version", settings.default_prompt_version)
         )
         idempotency_key = _optional_str(request.metadata.get("idempotency_key"))
         force_tier = _optional_str(request.metadata.get("force_tier"))
-        if not app.state.eval_mode or force_tier not in ("cheap", "strong"):
+        if not app.state.eval_mode or force_tier not in (Tier.CHEAP, Tier.STRONG):
             force_tier = None
 
         try:
@@ -266,7 +267,7 @@ def create_app(
             await run_in_threadpool(
                 app.state.ledger.release, request_id=request_id, attempt_no=1
             )
-            await trace_failure("provider_error")
+            await trace_failure(TraceStatus.PROVIDER_ERROR)
             await fail_idempotency()
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except Exception as exc:
@@ -275,7 +276,7 @@ def create_app(
             await run_in_threadpool(
                 app.state.ledger.release, request_id=request_id, attempt_no=1
             )
-            await trace_failure("internal_error")
+            await trace_failure(TraceStatus.INTERNAL_ERROR)
             await fail_idempotency()
             raise HTTPException(status_code=500, detail="upstream adapter error") from exc
 
@@ -283,7 +284,7 @@ def create_app(
         usage_source = result.usage_source
         overage_micros = 0
 
-        if usage_source == "unknown":
+        if usage_source == UsageSource.UNKNOWN:
             # The provider returned no trustworthy usage. Keep the reservation
             # for reconciliation instead of recording a zero-cost call.
             await run_in_threadpool(
@@ -300,7 +301,7 @@ def create_app(
                 provider=chosen.provider,
                 model=chosen.model,
                 prompt_version=prompt_version,
-                status="ok_unknown_usage",
+                status=TraceStatus.OK_UNKNOWN_USAGE,
                 total_cost_micros=0,
                 currency=settings.currency,
                 latency_ms=latency_ms,
@@ -323,7 +324,7 @@ def create_app(
                     "provider": chosen.provider,
                     "model": chosen.model,
                     "prompt_version": prompt_version,
-                    "status": "ok",
+                    "status": TraceStatus.OK,
                     "total_cost_micros": actual_micros,
                     "currency": settings.currency,
                     "latency_ms": latency_ms,
