@@ -68,7 +68,9 @@ public interface TurnMapper {
 
     @Update("""
             UPDATE turns
-            SET status = 'PROCESSING', claim_token = #{newToken}, updated_at = #{now}
+            SET status = 'PROCESSING', claim_token = #{newToken}, updated_at = #{now},
+                request_hash = #{requestHash}, idempotency_key = #{key},
+                failure_code = NULL, gateway_request_id = NULL
             WHERE session_id = #{sessionId}
               AND turn_id = #{turnId}
               AND claim_token = #{oldToken}
@@ -79,12 +81,15 @@ public interface TurnMapper {
             @Param("turnId") Integer turnId,
             @Param("oldToken") String oldToken,
             @Param("newToken") String newToken,
+            @Param("requestHash") String requestHash,
+            @Param("key") String key,
             @Param("now") LocalDateTime now
     );
 
     @Update("""
             UPDATE turns
-            SET status = 'FAILED', updated_at = #{now}
+            SET status = 'FAILED', updated_at = #{now},
+                failure_code = #{failureCode}, gateway_request_id = #{requestId}
             WHERE session_id = #{sessionId}
               AND turn_id = #{turnId}
               AND claim_token = #{claimToken}
@@ -94,6 +99,8 @@ public interface TurnMapper {
             @Param("sessionId") String sessionId,
             @Param("turnId") Integer turnId,
             @Param("claimToken") String claimToken,
+            @Param("failureCode") String failureCode,
+            @Param("requestId") String requestId,
             @Param("now") LocalDateTime now
     );
 }

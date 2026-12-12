@@ -32,9 +32,28 @@ def client(ledger: Ledger, scope: str, provider: FakeProvider) -> Iterator[TestC
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("role", ["user", "system", "assistant", "tool"])
+@pytest.mark.parametrize(
+    ("role", "parts"),
+    [
+        *(
+            (role, ["4111-1111", "1111\t1111", "hello"])
+            for role in ("user", "system", "assistant", "tool")
+        ),
+        ("user", ["4111111111111111 1"]),
+        ("user", ["4111111111111111", "1"]),
+        ("user", ["2\u00a04111-1111\t1111\u20111111 1"]),
+        ("user", ["4111111111111111 " + "8" * 30]),
+        ("user", ["8" * 30 + " 4111111111111111"]),
+    ],
+)
 def test_reject_before_side_effects(
-    client: TestClient, ledger: Ledger, scope: str, provider: FakeProvider, stream: bool, role: str
+    client: TestClient,
+    ledger: Ledger,
+    scope: str,
+    provider: FakeProvider,
+    stream: bool,
+    role: str,
+    parts: list[str],
 ) -> None:
     before = ledger.balance(scope)
     metadata = {"scope": scope, "session_id": scope, "prompt_version": "test-v2"}
@@ -44,9 +63,8 @@ def test_reject_before_side_effects(
         "stream": stream,
         "metadata": metadata,
         "messages": [
-            {"role": role, "content": "sensitive 4111-1111"},
-            {"role": "assistant", "content": "1111\t1111"},
-            {"role": "user", "content": "hello"},
+            {"role": role, "content": "sensitive " + parts[0]},
+            *({"role": "assistant", "content": part} for part in parts[1:]),
         ],
     }
     with (

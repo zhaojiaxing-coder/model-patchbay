@@ -41,7 +41,9 @@ mvn -q test
 mvn spring-boot:run
 ```
 
-Flyway applies `V1__init.sql` and `V2__turn_claim_token.sql` on startup.
+Flyway applies migrations through `V3__turn_failure_code.sql` on startup.
+The nullable `turns.failure_code` records payment-card rejections. Existing
+failures retain their original retry restrictions.
 
 Environment variables:
 
@@ -110,10 +112,20 @@ that combination). Turn idempotency stays in `turns`.
 mvn -q test
 ```
 
-18 tests: health, intent, ticket extraction, session decisions/replay,
-streaming cancellation races, response-body close, read-unblock, and
-complete/cancel ownership. PostgreSQL/Flyway and real HTTP flows are verified
-by local smoke tests.
+To include GuardrailRecoveryTest, point BUSINESS_TEST_DB_URL at a dedicated
+PostgreSQL database. Flyway migrates it on startup. The test starts a local
+HTTP gateway stub and deletes its own sessions after each case.
+
+```bash
+createdb -h 127.0.0.1 -p 55432 model_patchbay_business_test
+BUSINESS_TEST_DB_URL=jdbc:postgresql://127.0.0.1:55432/model_patchbay_business_test mvn test
+```
+
+Only a gateway 422 with `detail=guardrail_payment_card` allows editing a
+failed message under the same `turnId`. An unchanged retry reuses the stored
+key. A correction replaces the message, hash and key atomically. The ordinary
+endpoint forwards the trace in `X-Request-ID`. The stream includes it as
+`gatewayRequestId` in the error event when available.
 
 ## Not in M4/M5
 

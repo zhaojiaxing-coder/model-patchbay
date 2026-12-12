@@ -41,6 +41,13 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(GatewayException.class)
     public ResponseEntity<ApiResponse<Void>> handleGateway(GatewayException exception) {
+        if (exception.isPaymentCard()) {
+            var response = ResponseEntity.status(422);
+            if (exception.getRequestId() != null) {
+                response.header(GatewayException.REQUEST_ID_HEADER, exception.getRequestId());
+            }
+            return response.body(ApiResponse.error(exception.getCode(), exception.getMessage()));
+        }
         HttpStatus status = switch (exception.getStatusCode()) {
             case 400 -> HttpStatus.BAD_REQUEST;
             case 404 -> HttpStatus.NOT_FOUND;

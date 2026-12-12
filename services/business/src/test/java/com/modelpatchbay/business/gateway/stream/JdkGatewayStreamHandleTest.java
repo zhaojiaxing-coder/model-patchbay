@@ -1,13 +1,18 @@
 package com.modelpatchbay.business.infrastructure.gateway.stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.modelpatchbay.business.infrastructure.gateway.GatewayException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -15,6 +20,29 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
 class JdkGatewayStreamHandleTest {
+
+    @Test
+    void rejectsOnlyExplicitPaymentCardDetailEvenWithoutTrace() {
+        var blocked = httpError(422, "{\"detail\":\"guardrail_payment_card\"}");
+        assertThat(blocked.getCode()).isEqualTo("guardrail_payment_card");
+        assertThat(blocked.getMessage()).isEqualTo("请删除银行卡号后重试");
+        assertThat(blocked.getRequestId()).isNull();
+        assertThat(httpError(422, "{\"detail\":[\"guardrail_payment_card\"]}").isPaymentCard()).isFalse();
+        assertThat(httpError(422, "invalid").isPaymentCard()).isFalse();
+        assertThat(httpError(422, "").isPaymentCard()).isFalse();
+        assertThat(httpError(500, "{\"detail\":\"guardrail_payment_card\"}").isPaymentCard()).isFalse();
+    }
+
+    private GatewayException httpError(int status, String body) {
+        HttpResponse<InputStream> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(status);
+        when(response.headers()).thenReturn(HttpHeaders.of(Map.of(), (key, value) -> true));
+        when(response.body()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+        var handle = new JdkGatewayStreamHandle(
+                CompletableFuture.completedFuture(response), JsonMapper.builder().build()
+        );
+        return catchThrowableOfType(GatewayException.class, handle::stream);
+    }
 
     @Test
     void cancelBeforeStreamClosesArrivedResponseBody() {

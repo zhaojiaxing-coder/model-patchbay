@@ -197,7 +197,9 @@ prompt_versions(id, name, version, content, status, created_at)
 ### 6.2 业务服务
 
 - `POST /api/sessions`
-- `POST /api/sessions/{id}/messages`
+- `POST /api/sessions/{id}/messages` 遇到网关 422 且 `detail=guardrail_payment_card` 时，返回 422、同名 `code`、提示「请删除银行卡号后重试」并转发可用的 `X-Request-ID`。
+- `POST /api/sessions/{id}/messages/stream` 在 SSE 的 `error` 事件携带上述 `code`、`message` 和可用的 `gatewayRequestId`，随后仅发送一次 `done`（`incomplete=true`）。
+- 仅上述拦截允许修改失败轮的消息。同一 `turnId` 原文重试沿用原幂等键，改文时在同一事务内按 FAILED 状态和旧认领令牌重新认领、替换请求哈希、幂等键及用户消息。成功后同文重放，未完成前禁止发起下一轮。
 - `GET /api/sessions/{id}`
 - `GET /api/tickets/{id}`
 - `POST /api/tickets/{id}/confirm`

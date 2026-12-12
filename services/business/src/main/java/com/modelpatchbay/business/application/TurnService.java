@@ -3,6 +3,7 @@ package com.modelpatchbay.business.application;
 import com.modelpatchbay.business.domain.session.*;
 
 import com.modelpatchbay.business.common.BusinessException;
+import com.modelpatchbay.business.infrastructure.gateway.GatewayException;
 import com.modelpatchbay.business.common.IdempotencySuffix;
 import com.modelpatchbay.business.common.Ids;
 import com.modelpatchbay.business.common.Time;
@@ -61,6 +62,18 @@ public class TurnService {
             String requestHash,
             String userContent
     ) {
+        return claim(sessionId, turnId, idempotencyKey, requestHash, userContent, true);
+    }
+
+    @Transactional
+    public TurnClaim claimHandoff(String sessionId, Integer turnId, String key, String hash) {
+        return claim(sessionId, turnId, key, hash, Values.HANDOFF_MESSAGE, false);
+    }
+
+    private TurnClaim claim(
+            String sessionId, Integer turnId, String idempotencyKey,
+            String requestHash, String userContent, boolean allowCorrection
+    ) {
         SessionEntity session = sessionMapper.selectByIdForUpdate(sessionId);
         if (session == null) {
             throw new BusinessException(HttpStatus.NOT_FOUND, "SESSION_NOT_FOUND", "session not found");
@@ -77,7 +90,8 @@ public class TurnService {
 
         TurnEntity existing = turnMapper.find(sessionId, turnId);
         if (existing != null) {
-            return existingClaim(sessionId, existing, requestHash);
+            return existingClaim(sessionId, existing, requestHash, idempotencyKey,
+                    userContent, allowCorrection);
         }
 
         int expectedTurn = (session.getCurrentTurnId() == null ? 0 : session.getCurrentTurnId()) + 1;
@@ -114,7 +128,8 @@ public class TurnService {
         if (inserted == 0) {
             TurnEntity concurrent = turnMapper.find(sessionId, turnId);
             if (concurrent != null) {
-                return existingClaim(sessionId, concurrent, requestHash);
+                return existingClaim(sessionId, concurrent, requestHash, idempotencyKey,
+                        userContent, allowCorrection);
             }
             throw new BusinessException(
                     HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT", "turn already exists"
@@ -249,7 +264,12 @@ public class TurnService {
     }
 
     public void fail(String sessionId, Integer turnId, String claimToken) {
-        turnMapper.fail(sessionId, turnId, claimToken, Time.now());
+        turnMapper.fail(sessionId, turnId, claimToken, null, null, Time.now());
+    }
+
+    public void failPaymentCard(TurnEntity turn, String requestId) {
+        turnMapper.fail(turn.getSessionId(), turn.getTurnId(), turn.getClaimToken(),
+                GatewayException.PAYMENT_CARD, requestId, Time.now());
     }
 
     public SendMessageResponse replay(TurnEntity turn) {
@@ -272,9 +292,15 @@ public class TurnService {
     private TurnClaim existingClaim(
             String sessionId,
             TurnEntity turn,
-            String requestHash
+            String requestHash,
+            String idempotencyKey,
+            String userContent,
+            boolean allowCorrection
     ) {
-        if (!turn.getRequestHash().equals(requestHash)) {
+        boolean changed = !turn.getRequestHash().equals(requestHash);
+        boolean editable = allowCorrection && TurnStatus.FAILED.name().equals(turn.getStatus())
+                && GatewayException.PAYMENT_CARD.equals(turn.getFailureCode());
+        if (changed && !editable) {
             throw new BusinessException(
                     HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT", "request hash mismatch"
             );
@@ -322,6 +348,8 @@ public class TurnService {
                 turn.getTurnId(),
                 turn.getClaimToken(),
                 newToken,
+                requestHash,
+                changed ? idempotencyKey : turn.getIdempotencyKey(),
                 now
         );
         if (reclaimed != 1) {
@@ -329,6 +357,17 @@ public class TurnService {
                     HttpStatus.CONFLICT, "TURN_IN_PROGRESS", "turn is not reclaimable"
             );
         }
+        if (changed) {
+            if (messageMapper.replaceUserContent(sessionId, turn.getTurnId(), userContent) != 1) {
+                throw new BusinessException(
+                        HttpStatus.CONFLICT, "TURN_STATE_CONFLICT", "cannot replace user message"
+                );
+            }
+            turn.setRequestHash(requestHash);
+            turn.setIdempotencyKey(idempotencyKey);
+        }
+        turn.setGatewayRequestId(null);
+        turn.setFailureCode(null);
         turn.setStatus(TurnStatus.PROCESSING.name());
         turn.setClaimToken(newToken);
         turn.setUpdatedAt(now);
