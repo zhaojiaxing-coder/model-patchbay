@@ -15,9 +15,11 @@ import tools.jackson.databind.ObjectMapper;
 class EvaluationCatalog {
     private final Map<String,Object> manifest;
     private final boolean accepting;
+    private final ReplayKnowledge knowledge;
 
     EvaluationCatalog(ObjectMapper mapper, @Value("${EVAL_MANIFEST:}") String path,
-                      @Value("${EVAL_ACCEPT:true}") boolean accepting) throws IOException {
+                      @Value("${EVAL_ACCEPT:true}") boolean accepting, ReplayKnowledge knowledge) throws IOException {
+        this.knowledge = knowledge;
         this.accepting = accepting;
         manifest = path.isBlank() ? Map.of() :
                 mapper.readValue(Files.readString(Path.of(path)), new TypeReference<>() {});
@@ -62,6 +64,7 @@ class EvaluationCatalog {
         } else {
             if (!"local".equals(input.getOrDefault("environment","local"))
                     || !(input.getOrDefault("strict",false) instanceof Boolean strict)) throw invalid();
+            config.put("knowledge", knowledge.snapshot());
             config.put("strict", strict);
             config.put("environment","local");
         }

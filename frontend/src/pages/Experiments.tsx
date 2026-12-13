@@ -148,7 +148,7 @@ export function Experiments({ open }: { open: (id: string) => void }) {
   async function start(copy?: Job) {
     const kind = copy?.type ?? (profile === 'business_replay' ? profile : 'gateway_compare')
     const config =
-      copy?.config ??
+      (copy && Object.fromEntries(Object.entries(copy.config).filter(([k]) => k !== 'knowledge'))) ??
       (kind === 'business_replay'
         ? { dataset: 'business_contracts', split: 'all', strict: true }
         : { dataset: 'seed', split: 'dev', profile })

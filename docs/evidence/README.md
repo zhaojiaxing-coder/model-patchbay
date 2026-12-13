@@ -27,7 +27,7 @@ docker-compose -f docker-compose.middleware.yml exec -T postgres createdb -U pat
 (cd frontend && npm ci && npm run dev -- --host 127.0.0.1 --strictPort) &
 ```
 
-服务共用上述环境。切换代码、路由、语料或部署地址后重新生成清单，同步重启 Java 与 Worker。清单中的业务知识库哈希来自随包 TSV。启用可切换版本时，业务回放期间需保持活动版本固定，当前没有任务级版本锁。无限额的本地 FakeProvider 示例不设置 OUTBOUND_REDIS_URL。启用共享限流时给网关和 Worker 设置该地址，默认桶每分钟 60 次，不适合直接复跑整组矩阵。使用真实模型前应单独核定预算、调用速率和质量标签。关闭提交用 EVAL_ACCEPT=false，待任务排空后再关 Relay。
+服务共用上述环境。切换代码、路由、语料或部署地址后重新生成清单，同步重启 Java 与 Worker。清单中的业务知识库哈希来自随包 TSV。业务任务还会冻结当前资料版本、检索模式和发布序号。每轮执行前及最后一轮完成后读取 /api/evaluations/replay-input，发生切换或回滚即以 knowledge_changed 停止，不提交混合报告。该检查不阻塞发布，在途调用仍可能产生费用。升级前排空旧任务，升级后重新生成清单并同步发布 Java 和 Worker。无限额的本地 FakeProvider 示例不设置 OUTBOUND_REDIS_URL。启用共享限流时给网关和 Worker 设置该地址，默认桶每分钟 60 次，不适合直接复跑整组矩阵。使用真实模型前应单独核定预算、调用速率和质量标签。关闭提交用 EVAL_ACCEPT=false，待任务排空后再关 Relay。
 
 ## 桌面网页
 
@@ -93,6 +93,10 @@ EVAL_API=http://127.0.0.1:18081 python3 scripts/retrieval-report.py > /tmp/retri
 两个 Java 进程、真实 RabbitMQ 与 pgvector，两个版本各 14 块，4 个就绪回执。首次发布 32.26 ms，切换 22.43 ms，回滚 17.09 ms，均为本机单次 HTTP 耗时。切换和回滚各 20 次并发查询，三次发布后各 10 次查询。逐项检查返回版本与每个命中的版本后缀。保留旧 reader 至进程退出，适合演示规模。新实例未预热会收到 503。构建按文档提交，令牌和过期时间保护进度，过期后从已提交的文档继续。
 
 [查询集](queries.tsv)按模板族拆分，标签为手写预期。预热一次，单线程逐条测量，使用模型自带 ONNX 权重，无远程推理。[原始结果](retrieval.json)包含版本、SHA-256、排序与分段耗时。recall_hit_mrr_reject 依次为 Recall@3、Hit@3、MRR@3、可回答拒绝率。向量通道先过滤余弦低于 0.65 的文档再融合。计时不含 HTTP，向量含嵌入，融合含全文与向量。留出 7 条可答、3 条无关，融合命中 6 条可答，Lucene 命中 4 条。两者均未命中无关样本。样本不足以推广，默认 Lucene，显式 KB_HYBRID=true 才切换。向量查询失败时保留同版本全文结果，业务库整体失联则不可用。
+
+## 业务回放核对
+
+桌面网页依次选择业务回放、新建评测、复用配置新建。在发布序号 3、版本前缀 642e8d16f638、Lucene 下，两次独立运行 fdb39ad9 和 c9a4fdf9 均完成 5 段 10 轮，费用覆盖 10/10，各 27 微元。使用 FakeProvider。早期随包资料的 20 微元属于另一套输入，不能直接比较。
 
 ## 选模实验
 

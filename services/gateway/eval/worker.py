@@ -115,6 +115,17 @@ class Run:
             self.client, self.path, "progress", token=self.job["token"], observation=observation
         )
 
+    async def check_knowledge(self) -> None:
+        response = await self.client.get("/api/evaluations/replay-input")
+        response.raise_for_status()
+        frozen = self.job["config"].get("knowledge")
+        if not frozen or response.json().get("data") != frozen:
+            raise StopRun("knowledge_changed")
+
+    async def before_business_turn(self) -> None:
+        await self.owner()
+        await self.check_knowledge()
+
     async def execute(self) -> dict:
         config = self.job["config"]
         kind = self.job["type"]
@@ -167,7 +178,9 @@ class Run:
             async with httpx.AsyncClient(
                 base_url=API, timeout=90, trust_env=False, headers=headers
             ) as session:
+                options["before_turn"] = self.before_business_turn
                 results = await BusinessRunner(session, **options).run(samples)
+                await self.check_knowledge()
             metrics = business_metrics(results)
             quality = "fail" if metrics["regression_failed"] else "pass"
         else:

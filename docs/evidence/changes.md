@@ -86,6 +86,7 @@
 - `services/business/src/main/java/com/modelpatchbay/business/evaluation/EvaluationMetrics.java`
 - `services/business/src/main/java/com/modelpatchbay/business/evaluation/EvaluationOutboxRelay.java`
 - `services/business/src/main/java/com/modelpatchbay/business/evaluation/EvaluationService.java`
+- `services/business/src/main/java/com/modelpatchbay/business/evaluation/ReplayKnowledge.java`
 - `services/business/src/main/java/com/modelpatchbay/business/evaluation/WorkerController.java`
 - `services/business/src/main/java/com/modelpatchbay/business/evaluation/contract/CreateEvaluationRequest.java`
 - `services/business/src/main/java/com/modelpatchbay/business/evaluation/contract/EvaluationView.java`
@@ -103,6 +104,7 @@
 - `services/business/src/test/java/com/modelpatchbay/business/ArchitectureTest.java`
 - `services/business/src/test/java/com/modelpatchbay/business/conversation/GuardrailRecoveryTest.java`
 - `services/business/src/test/java/com/modelpatchbay/business/evaluation/EvaluationTest.java`
+- `services/business/src/test/java/com/modelpatchbay/business/evaluation/ReplayKnowledgeTest.java`
 - `services/business/src/test/java/com/modelpatchbay/business/faq/KnowledgeTest.java`
 - `services/business/src/test/java/com/modelpatchbay/business/faq/VectorTest.java`
 - `services/business/src/test/resources/evaluation.json`
@@ -140,5 +142,6 @@
 - `services/gateway/tests/test_business_eval.py`
 - `services/gateway/tests/test_distributed_admission.py`
 - `services/gateway/tests/test_eval.py`
+- `services/gateway/tests/test_replay_knowledge.py`
 - `services/gateway/tests/test_resilience.py`
 - `services/gateway/tests/test_stream_telemetry.py`
