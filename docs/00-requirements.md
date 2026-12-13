@@ -187,13 +187,13 @@ M9 之后按下表顺序推进。每项通过验收后，在本节记录对应�
 | 顺序 | 建设内容 | 主要验收证据 | 当前状态 |
 | --- | --- | --- | --- |
 | 1 | [修复跨实例账本恢复与评测任务身份问题](16-iteration-plan.md#step-1) | 双实例交错、崩溃恢复、重复请求断言 | 已通过本地验收 |
-| 2 | [RabbitMQ + Outbox + 异步评测](16-iteration-plan.md#step-2) | 任务领取、宕机恢复、重复投递、死信 | 本地链路通过，完整故障矩阵待补 |
-| 3 | [Redis 分布式限流与 Provider 熔断](16-iteration-plan.md#step-3) | 双实例共享限流、半开探测、故障降级 | Docker Redis 定向验收通过 |
-| 4 | [OpenTelemetry + Prometheus + Grafana](16-iteration-plan.md#step-4) | 跨服务 Trace、队列积压、锁等待、首 token 延迟 | Trace 与基础指标已通，诊断指标待补 |
-| 5 | [LangChain4j + pgvector + Lucene 混合检索](16-iteration-plan.md#step-5) | Recall@3、MRR、无关命中率、检索耗时 | 待开展 |
-| 6 | [RabbitMQ 异步知识库索引构建](16-iteration-plan.md#step-6) | 断点续传、版本切换、多实例一致性 | 待开展 |
-| 7 | [评测驱动路由](16-iteration-plan.md#step-7) | 固定基线、留出集、成本质量对比、消融实验 | 待开展 |
-| 8 | [前端视觉和演示体验升级](16-iteration-plan.md#step-8) | 评测面板、调用链、成本明细、知识库检索对比 | 待开展 |
+| 2 | [RabbitMQ + Outbox + 异步评测](16-iteration-plan.md#step-2) | 任务领取、宕机恢复、重复投递、死信 | [四处进程退出、重复投递、不可路由、重试耗尽已验证](evidence/faults.md) |
+| 3 | [Redis 分布式限流与 Provider 熔断](16-iteration-plan.md#step-3) | 双实例共享限流、半开探测、故障降级 | [双应用并发 30 次，10 次出站、20 次拒绝](../services/gateway/tests/test_distributed_admission.py)，半开探测已验证 |
+| 4 | [OpenTelemetry + Prometheus + Grafana](16-iteration-plan.md#step-4) | 跨服务 Trace、队列积压、锁等待、首 token 延迟 | [Trace、指标与三组故障对照已验证](evidence/README.md#观测与限流)，未做生产压测 |
+| 5 | [LangChain4j + pgvector + Lucene 混合检索](16-iteration-plan.md#step-5) | Recall@3、MRR、无关命中率、检索耗时 | [四路真实嵌入探索实验已完成](evidence/retrieval.json)，保留 Lucene 默认 |
+| 6 | [RabbitMQ 异步知识库索引构建](16-iteration-plan.md#step-6) | 断点续传、版本切换、多实例一致性 | [中断恢复](evidence/faults.md)、双实例发布和回滚通过，限短 FAQ |
+| 7 | [评测驱动路由](16-iteration-plan.md#step-7) | 固定基线、留出集、成本质量对比、消融实验 | [10 组模拟对照与消融](evidence/routing.json)，独立标注和真实模型质量未验收 |
+| 8 | [前端视觉和演示体验升级](16-iteration-plan.md#step-8) | 评测面板、调用链、成本明细、知识库检索对比 | [桌面网页两种视口已验证](evidence/README.md#桌面网页)，真实质量图待数据 |
 
 **第 1 项验收记录**　隔离环境下 Python 131 项、Java 76 项测试通过，Ruff 检查通过。使用 FakeProvider 和两个空测试库，以相同运行 ID 分别回放两次。业务库保持 5 个会话、10 个用户轮、2 张工单、2 次转人工、20 条消息。网关对照 87 次尝试、743 微元，Java 回放 2 次尝试、20 微元。两轮结束时均为累计 89 次尝试、模拟扣费 763 微元、未结预留 0，所有预算均满足上限。
 

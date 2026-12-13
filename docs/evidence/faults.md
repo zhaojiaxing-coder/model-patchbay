@@ -10,7 +10,7 @@
 export RABBITMQ_DEFAULT_PASS="$EVAL_PASSWORD"
 docker run -d --rm --name patchbay-drill -p 127.0.0.1:5684:5672 -p 127.0.0.1:15684:15672 \
   -e RABBITMQ_DEFAULT_USER=patchbay -e RABBITMQ_DEFAULT_PASS -e RABBITMQ_DEFAULT_VHOST=patchbay rabbitmq:4-management-alpine
-docker compose -f docker-compose.middleware.yml exec -T vector-db createdb -U patchbay patchbay_drill
+docker-compose -f docker-compose.middleware.yml exec -T vector-db createdb -U patchbay patchbay_drill
 export EVAL_MQ_PORT=5684 SERVER_PORT=18084 EVAL_API=http://127.0.0.1:18084
 export DB_URL=jdbc:postgresql://127.0.0.1:55434/patchbay_drill EVAL_MANIFEST="$(mktemp)"
 (cd services/gateway && .venv/bin/python -m eval.catalog > "$EVAL_MANIFEST")

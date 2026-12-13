@@ -35,120 +35,54 @@ Provider A（便宜） / Provider B（强）
 
 在[八项迭代路线图](docs/00-requirements.md#12-后续迭代路线图)查看当前状态和验收记录。每项的实施顺序、故障演练和交付标准见[八项实施与验收计划](docs/16-iteration-plan.md)。
 
-以下两图展示计划中的扩展。当前评测通过 CLI 运行，Redis、RabbitMQ、Outbox、独立 Worker 和图中的遥测链路尚未接入。现有调用流程见[运行架构](docs/01-architecture.md)。
+本地链路支持 CLI 和异步任务两种入口。桌面网页只访问 Java，模型生成统一通过 Python 网关。启动命令、验收边界与报告见[本地验收](docs/evidence/README.md)。[故障记录](docs/evidence/faults.md)覆盖队列重投和索引续建。
 
 ### 系统全景与可观测性
 
-聊天请求和 SSE 响应沿原有 HTTP 连接传输。两个服务各自把待发布事件与本地状态写入同一笔 PostgreSQL 事务，提交后由 Relay 投递。虚线表示遥测数据。
-
 ```mermaid
 flowchart LR
-    UI[React 前端] --> BIZ[Java 业务服务]
-    BIZ --> BDB[(业务 PostgreSQL)]
-    BIZ -->|可选 FAQ 缓存| R[(Redis)]
-    BIZ -->|HTTP / SSE| GW[Python LLM Gateway]
-
+    UI[React 桌面网页] --> BIZ[Java 业务服务]
+    BIZ --> BDB[(业务 PostgreSQL / pgvector)]
+    BIZ -->|HTTP / SSE| GW[Python 网关]
     GW --> LDB[(账本 PostgreSQL)]
-    GW -->|限流与健康状态| R
-    GW --> P1[Provider A]
-    GW --> P2[Provider B]
-
-    BDB --> BO[Business Outbox]
-    LDB --> GO[Gateway Outbox]
-    BO --> PUB1[业务 Outbox Relay]
-    GO --> PUB2[账本 Outbox Relay]
-    PUB1 --> MQ[RabbitMQ]
-    PUB2 --> MQ
-
-    MQ --> EW[Evaluation Worker]
-    MQ --> RW[Reconciliation Worker]
-    MQ --> AW[Analytics Worker]
-
+    GW -->|限流与熔断| R[(Redis)]
+    GW --> P[Provider]
     BIZ -.-> OTEL[OpenTelemetry Collector]
     GW -.-> OTEL
-    EW -.-> OTEL
-    RW -.-> OTEL
-    AW -.-> OTEL
-    OTEL -.指标.-> PROM[Prometheus]
-    OTEL -.追踪.-> TEMPO[Tempo]
-    PROM -.-> GRAF[Grafana]
-    TEMPO -.-> GRAF
+    EW[评测 Worker] -.-> OTEL
+    OTEL -.-> TEMPO[Tempo]
+    PROM[Prometheus] -.抓取.-> BIZ
+    PROM -.抓取.-> GW
+    PROM -.抓取.-> MQ[RabbitMQ]
+    PROM -.抓取.-> EXP[PostgreSQL Exporter]
+    GRAF[Grafana] -.查询.-> PROM
+    GRAF -.查询.-> TEMPO
 ```
 
 ### RabbitMQ 任务分发与故障处理
 
-两个评测 Worker 竞争消费同一队列。网关评测直接调用网关，业务回放通过 Java 会话接口逐轮执行。对账 Worker 通过网关账本核实费用，未知用量在取得计费证据前继续占用预留。
-
 ```mermaid
-flowchart TB
-    UI["React 前端"]
-
-    subgraph JAVA["Java · Spring Boot"]
-        BIZ["客服业务服务"]
-        JOB["评测任务管理"]
-        RELAY1["业务 Outbox Relay"]
-    end
-
-    subgraph PYTHON["Python · FastAPI"]
-        GW["LLM Gateway"]
-        ROUTE["模型路由"]
-        LEDGER["成本账本"]
-        RELAY2["账本 Outbox Relay"]
-    end
-
-    subgraph MQ["RabbitMQ"]
-        EX["Topic Exchange"]
-        Q1["评测任务队列"]
-        Q2["对账任务队列"]
-        Q3["统计事件队列"]
-        DLQ["死信队列"]
-    end
-
-    subgraph WORKERS["独立 Python Worker"]
-        EW1["Evaluation Worker 1"]
-        EW2["Evaluation Worker 2"]
-        RW["Reconciliation Worker"]
-        AW["Analytics Worker"]
-    end
-
-    DB1[("业务 PostgreSQL")]
-    DB2[("账本 PostgreSQL")]
-    R[("Redis")]
-    MODEL["模型 Provider"]
-
-    UI --> BIZ
-    UI --> JOB
-    BIZ --> DB1
-    JOB --> DB1
-    BIZ --> GW
-    GW --> ROUTE
-    ROUTE --> R
-    ROUTE --> LEDGER
-    LEDGER --> DB2
-    GW -->|逐次预留成功后| MODEL
-
-    DB1 --> RELAY1
-    DB2 --> RELAY2
-    RELAY1 --> EX
-    RELAY2 --> EX
-    EX --> Q1
-    EX --> Q2
-    EX --> Q3
-
-    Q1 --> EW1
-    Q1 --> EW2
-    Q2 --> RW
-    Q3 --> AW
-    EW1 --> GW
-    EW2 --> GW
-    RW --> LEDGER
-
-    Q1 -.重试耗尽.-> DLQ
-    Q2 -.重试耗尽.-> DLQ
-    Q3 -.重试耗尽.-> DLQ
+flowchart LR
+    API[Java 任务与索引 API] -->|同一事务| DB[(业务状态和 Outbox)]
+    DB --> RELAY[Java Relay]
+    RELAY -->|确认发布| MQ[RabbitMQ]
+    MQ --> Q1[评测队列]
+    MQ --> Q2[索引队列]
+    Q1 --> EW[Python 评测 Worker]
+    Q2 --> KW[Java 索引 Worker]
+    EW -->|领取与进度| API
+    EW -->|网关对照| ASGI[进程内网关]
+    EW -->|业务回放| CHAT[Java 会话 API]
+    CHAT --> GW[网关 HTTP API]
+    GW --> LEDGER[(账本)]
+    ASGI --> LEDGER
+    KW --> DB
+    RELAY -->|重试耗尽事件| DLQ[独立死信队列]
+    Q1 -.坏消息.-> DLQ
+    Q2 -.坏消息.-> DLQ
 ```
 
-评测任务允许重复投递。重试时需复用同一次运行的会话、预算范围与逐轮幂等键，保存进度后再确认消息。图中仅画出网关评测的调用路径。
+评测和知识库构建分别使用自己的队列、令牌和处理进度。允许重复投递，按数据库代次和运行身份约束副作用。用量未知时保留预算，缺少计费证据的请求须先对账。详情见[故障窗口](docs/16-iteration-plan.md#23-状态与故障窗口)。
 
 ## 现有能力与评测目标
 
