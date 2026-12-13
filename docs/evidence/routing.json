@@ -1,0 +1,869 @@
+{
+  "provider": "fake",
+  "quality": "unavailable",
+  "decision": "retain_static",
+  "split": "holdout",
+  "conversations": 8,
+  "planned_turns": 45,
+  "manifest": {
+    "files": [
+      [
+        "crosswoz_seed.jsonl",
+        "586f3f9a467a07baae08400acdb95b368736a1df00aa7935004da0a9dc260854"
+      ],
+      [
+        "faq_rewrite_seed.jsonl",
+        "acb88a698e42c54209470b8bfa36e778c608805fe4a602d227961e720817cbb4"
+      ]
+    ],
+    "turns": {
+      "all": 87,
+      "dev": 42,
+      "holdout": 45
+    }
+  },
+  "runtime": {
+    "executor": "de533a81c593c5c5baf9dfb7b6e4d45cf4ecd86fdd2e8291592b87b6c26e6682",
+    "router": "2673554d4ca6c3f00961149b0a4343bbf4c81b042fe2439d7e7ec84bd1b4fa94",
+    "prompt": "v1",
+    "currency": "CNY",
+    "models": {
+      "cheap": {
+        "model": "fake-cheap",
+        "price": {
+          "input_per_1k_micros": 100,
+          "output_per_1k_micros": 200,
+          "currency": "CNY",
+          "version": "v1"
+        },
+        "provider": "FakeProvider",
+        "endpoint": "1d8fc6ceb1f94c6326d6d5483d258fcb2e179e9869325b245d105c2219bf69fd"
+      },
+      "strong": {
+        "model": "fake-strong",
+        "price": {
+          "input_per_1k_micros": 1000,
+          "output_per_1k_micros": 2000,
+          "currency": "CNY",
+          "version": "v1"
+        },
+        "provider": "FakeProvider",
+        "endpoint": "1d8fc6ceb1f94c6326d6d5483d258fcb2e179e9869325b245d105c2219bf69fd"
+      }
+    }
+  },
+  "summary": {
+    "rule": {
+      "mean_micros": 492,
+      "sd": 0.0,
+      "strong_calls": 2,
+      "paired_mean_reduction_per_conversation": 0,
+      "paired_interval95": [
+        0,
+        0
+      ]
+    },
+    "all_cheap": {
+      "mean_micros": 472,
+      "sd": 0.0,
+      "strong_calls": 0,
+      "paired_mean_reduction_per_conversation": 2.5,
+      "paired_interval95": [
+        0,
+        6
+      ]
+    },
+    "all_strong": {
+      "mean_micros": 4595,
+      "sd": 0.0,
+      "strong_calls": 45,
+      "paired_mean_reduction_per_conversation": -512.875,
+      "paired_interval95": [
+        -1004.75,
+        -114.5
+      ]
+    },
+    "keyword": {
+      "mean_micros": 531,
+      "sd": 0.0,
+      "strong_calls": 3,
+      "paired_mean_reduction_per_conversation": -4.875,
+      "paired_interval95": [
+        -14.62,
+        0
+      ]
+    },
+    "context": {
+      "mean_micros": 4159,
+      "sd": 0.0,
+      "strong_calls": 33,
+      "paired_mean_reduction_per_conversation": -458.375,
+      "paired_interval95": [
+        -922.12,
+        -98.12
+      ]
+    },
+    "history": {
+      "mean_micros": 535,
+      "sd": 0.0,
+      "strong_calls": 3,
+      "paired_mean_reduction_per_conversation": -5.375,
+      "paired_interval95": [
+        -16.12,
+        0
+      ]
+    },
+    "multi_signal": {
+      "mean_micros": 4245,
+      "sd": 0.0,
+      "strong_calls": 35,
+      "paired_mean_reduction_per_conversation": -469.125,
+      "paired_interval95": [
+        -954.38,
+        -98.12
+      ]
+    },
+    "no_keyword": {
+      "mean_micros": 4206,
+      "sd": 0.0,
+      "strong_calls": 34,
+      "paired_mean_reduction_per_conversation": -464.25,
+      "paired_interval95": [
+        -939.75,
+        -98.12
+      ]
+    },
+    "no_history": {
+      "mean_micros": 4202,
+      "sd": 0.0,
+      "strong_calls": 34,
+      "paired_mean_reduction_per_conversation": -463.75,
+      "paired_interval95": [
+        -938.25,
+        -98.12
+      ]
+    },
+    "no_context": {
+      "mean_micros": 574,
+      "sd": 0.0,
+      "strong_calls": 4,
+      "paired_mean_reduction_per_conversation": -10.25,
+      "paired_interval95": [
+        -30.75,
+        0
+      ]
+    }
+  },
+  "runs": {
+    "rule": [
+      {
+        "run": "44b9981367594da09369fe478757d0a4",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 492,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 2,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 224,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "feda2c3cb66b4be0936d6e4421b6b09d",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 492,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 2,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 224,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "7da85347486b49cd9f377f3423dba124",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 492,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 2,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 224,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ],
+    "all_cheap": [
+      {
+        "run": "ac58f32870834831b0b30e2ac50411d0",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 472,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 0,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 224,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 1,
+          "faq-rewrite-unresolved-001": 2
+        }
+      },
+      {
+        "run": "d00c07ba2afd4917a7d812dabd74647a",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 472,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 0,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 224,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 1,
+          "faq-rewrite-unresolved-001": 2
+        }
+      },
+      {
+        "run": "23a669a49b7541259e6ca438b7809a02",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 472,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 0,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 224,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 1,
+          "faq-rewrite-unresolved-001": 2
+        }
+      }
+    ],
+    "all_strong": [
+      {
+        "run": "e75a2973a9e247e693fabfc23acf95d9",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4595,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 45,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 257,
+          "crosswoz-8412": 2199,
+          "crosswoz-12479": 1111,
+          "crosswoz-4635": 988,
+          "faq-rewrite-false-hard-001": 10,
+          "faq-rewrite-outscope-001": 7,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "822216b1d19f4e5d925df96a8c5c5f8c",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4595,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 45,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 257,
+          "crosswoz-8412": 2199,
+          "crosswoz-12479": 1111,
+          "crosswoz-4635": 988,
+          "faq-rewrite-false-hard-001": 10,
+          "faq-rewrite-outscope-001": 7,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "64fd98b814f24ba7b96ca380c3ce2f8e",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4595,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 45,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 257,
+          "crosswoz-8412": 2199,
+          "crosswoz-12479": 1111,
+          "crosswoz-4635": 988,
+          "faq-rewrite-false-hard-001": 10,
+          "faq-rewrite-outscope-001": 7,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ],
+    "keyword": [
+      {
+        "run": "5e2b3a057e3841f8b09098abb87e00f7",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 531,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 3,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 263,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "4c0bc2203d3a4a18829cd2f7a0dc7795",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 531,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 3,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 263,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "0a83cf8d5b124eefb87c972577be4f01",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 531,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 3,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 263,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ],
+    "context": [
+      {
+        "run": "e2615bb96b2d4c76a907f4ce653aac63",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4159,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 33,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2079,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "d451a55cbfd94a6487a196dddf206064",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4159,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 33,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2079,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "3428608e473b47afb75206c2d245107f",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4159,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 33,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2079,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ],
+    "history": [
+      {
+        "run": "a03bec989c1b44019c983f6e17a98066",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 535,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 3,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 267,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "1cc63cb78cff41259e85a867aa3c5789",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 535,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 3,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 267,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "ed672b5cff1e4972bbf8306cbc50f1e3",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 535,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 3,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 267,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ],
+    "multi_signal": [
+      {
+        "run": "02e8bfeea45044339ca7de644eac1a1a",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4245,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 35,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2165,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "af5477ecb3254dd3be095279d4802b35",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4245,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 35,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2165,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "df1ca466b4be448f9c6dfbd016a50b8f",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4245,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 35,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2165,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ],
+    "no_keyword": [
+      {
+        "run": "818d546d69cd491596ed715055d584e0",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4206,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 34,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2126,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "9c916c292d2b4a7b93715edd221570da",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4206,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 34,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2126,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "99d353ed81cc44fea8aacb2a8ef0974a",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4206,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 34,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2126,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ],
+    "no_history": [
+      {
+        "run": "59f9eaf9688b4ca5a04f653acc92fb4f",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4202,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 34,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2122,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "d5a6c318435e468c8691215d02a2f6a5",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4202,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 34,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2122,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "002eb4120f304d318e08dc197a1d7fb2",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 4202,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 34,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 143,
+          "crosswoz-8412": 2122,
+          "crosswoz-12479": 1025,
+          "crosswoz-4635": 887,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ],
+    "no_context": [
+      {
+        "run": "15426a3341284e89b9b1defa57ce29f4",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 574,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 4,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 306,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "154caefe5af14f55935a4190ec4ed9e4",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 574,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 4,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 306,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      },
+      {
+        "run": "e0a671600e394322803aef4c02708d6f",
+        "complete": true,
+        "errors": [],
+        "executed": 45,
+        "reserved": 0,
+        "actual": 574,
+        "overage": 0,
+        "unknown": 0,
+        "attempts": 45,
+        "strong": 4,
+        "mismatches": [],
+        "by_conversation": {
+          "crosswoz-4666": 28,
+          "crosswoz-8412": 306,
+          "crosswoz-12479": 113,
+          "crosswoz-4635": 102,
+          "faq-rewrite-false-hard-001": 1,
+          "faq-rewrite-outscope-001": 1,
+          "faq-rewrite-missing-001": 7,
+          "faq-rewrite-unresolved-001": 16
+        }
+      }
+    ]
+  }
+}

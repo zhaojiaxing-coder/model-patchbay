@@ -32,7 +32,7 @@ from app.resilience import (
     Resilience,
 )
 from app.routing.attempts import AttemptPlanner
-from app.routing.router import build_catalog
+from app.routing.router import PROFILES, build_catalog
 from app.schemas import (
     BalanceResponse,
     ChatRequest,
@@ -78,6 +78,9 @@ def create_app(
         RedisResilience.from_url(redis_url) if redis_url else LocalResilience()
     )
     catalog = build_catalog()
+    default_profile = os.getenv("ROUTING_PROFILE", "rule")
+    if default_profile not in PROFILES:
+        raise ValueError("unsupported ROUTING_PROFILE")
 
     async def startup() -> None:
         await run_in_threadpool(
@@ -181,11 +184,15 @@ def create_app(
         request: ChatRequest,
     ) -> ChatResponse | JSONResponse | StreamingResponse:
         started = time.perf_counter()
+        profile = request.metadata.get("route_profile", "rule") if eval_mode else default_profile
+        if profile not in PROFILES:
+            raise HTTPException(status_code=400, detail="invalid route profile")
         options = await admit(request, app.state.ledger, eval_mode=app.state.eval_mode)
         try:
             if request.stream:
                 chat = StreamingChat(
                     started=started,
+                    profile=profile,
                     ledger=app.state.ledger,
                     providers=app.state.providers,
                     catalog=app.state.catalog,
@@ -210,7 +217,7 @@ def create_app(
                 app.state.catalog,
                 options.task,
                 request.messages,
-                options.max_output_tokens,
+                options.max_output_tokens, profile,
             )
             result = await Completion(app.state.ledger, planner, options, settings.currency,
                                       resilience=app.state.resilience).run()

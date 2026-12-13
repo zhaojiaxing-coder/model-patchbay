@@ -75,8 +75,16 @@ class Run:
         business = isinstance(turn, ObservedTurn)
         if turn.error:
             code = turn.error
-            retry = code in {"reconciliation_required", "http_429", "http_502",
-                "http_503", "http_504", "ConnectError", "ReadError", "ReadTimeout"}
+            retry = code in {
+                "reconciliation_required",
+                "http_429",
+                "http_502",
+                "http_503",
+                "http_504",
+                "ConnectError",
+                "ReadError",
+                "ReadTimeout",
+            }
             raise StopRun(code, turn.request_id, retry)
         trace_status = turn.trace_status
         if not business and trace_status is None:
@@ -84,9 +92,12 @@ class Run:
         known = turn.cost_known if business else trace_status == "ok"
         replay = self.job["claim_no"] > 1
         observation = {
-            "conversation": sample.conversation_id, "turn": turn.turn_id,
-            "action": turn.predicted_action.value, "session": turn.session_id,
-            "request": turn.request_id, "trace": trace_status,
+            "conversation": sample.conversation_id,
+            "turn": turn.turn_id,
+            "action": turn.predicted_action.value,
+            "session": turn.session_id,
+            "request": turn.request_id,
+            "trace": trace_status,
             "sources": turn.source_ids if business else [],
             "ticket": turn.ticket_id if business else None,
             "handoff": turn.handoff_state if business else "none",
@@ -94,26 +105,30 @@ class Run:
             "latency": None if replay else turn.latency_ms,
             "replayMs": turn.latency_ms if replay else None,
             "businessTrace": turn.business_trace_id if business else None,
-            "reason": turn.reason if business else None,
+            "reason": turn.reason if business else turn.route_reason,
             "expected": turn.expected_action.value if turn.expected_action else None,
             "evidenceHit": turn.evidence_hit if business else None,
             "tickets": turn.ticket_count if business else 0,
             "traceStatus": trace_status,
         }
-        await api(self.client, self.path, "progress", token=self.job["token"],
-                  observation=observation)
+        await api(
+            self.client, self.path, "progress", token=self.job["token"], observation=observation
+        )
 
     async def execute(self) -> dict:
         config = self.job["config"]
         kind = self.job["type"]
         current = await asyncio.to_thread(catalog)
-        if (config["runtime"] != current[kind]
-                or config["manifest"] != current[config["dataset"]]):
+        if config["runtime"] != current[kind] or config["manifest"] != current[config["dataset"]]:
             raise StopRun("frozen_input_changed")
-        samples = load_conversations(DATA[config["dataset"]],
-            None if config["split"] == "all" else config["split"])
-        options = {"run_id": self.job["run_id"], "before_turn": self.owner,
-                   "on_turn": self.save_turn}
+        samples = load_conversations(
+            DATA[config["dataset"]], None if config["split"] == "all" else config["split"]
+        )
+        options = {
+            "run_id": self.job["run_id"],
+            "before_turn": self.owner,
+            "on_turn": self.save_turn,
+        }
         if kind == "gateway_compare":
             with closing(Ledger(settings.database_url)) as ledger:
                 await asyncio.to_thread(ledger.recover_orphans)
@@ -121,17 +136,24 @@ class Run:
                 gateway_app = create_app(ledger=ledger, providers=providers, eval_mode=True)
                 headers: dict[str, str] = {}
                 propagate.inject(headers)
-                runner = EvalRunner(app=gateway_app, trace_headers=headers,
-                    ledger=ledger, policy=build_policy("multi_signal" if
-                        config["profile"] == "multi_signal" else "rule"),
-                    profile=config["profile"], budget=config["budget"],
-                    max_output_tokens=config["max_output_tokens"], **options)
+                runner = EvalRunner(
+                    app=gateway_app,
+                    trace_headers=headers,
+                    ledger=ledger,
+                    policy=build_policy("rule"),
+                    profile=config["profile"],
+                    budget=config["budget"],
+                    max_output_tokens=config["max_output_tokens"],
+                    **options,
+                )
                 try:
                     results = await runner.run(samples)
                 finally:
                     await gateway_app.state.resilience.close()
-                scopes = ["eval_" + digest("gateway", self.job["run_id"], sample.conversation_id)
-                          for sample in samples]
+                scopes = [
+                    "eval_" + digest("gateway", self.job["run_id"], sample.conversation_id)
+                    for sample in samples
+                ]
                 reserved = await asyncio.to_thread(ledger.reserved_total, scopes)
             metrics = score(results)
             mode = (
@@ -142,26 +164,31 @@ class Run:
         elif kind == "business_replay":
             headers: dict[str, str] = {}
             propagate.inject(headers)
-            async with httpx.AsyncClient(base_url=API, timeout=90, trust_env=False,
-                                         headers=headers) as session:
+            async with httpx.AsyncClient(
+                base_url=API, timeout=90, trust_env=False, headers=headers
+            ) as session:
                 results = await BusinessRunner(session, **options).run(samples)
             metrics = business_metrics(results)
             quality = "fail" if metrics["regression_failed"] else "pass"
         else:
             raise StopRun("unknown_job_type")
         return {
-            "quality_gate": locals().get("quality", "unavailable" if
-                metrics.get("provider_mode") == "fake" else "unavailable"),
-            "n_conversations": metrics["n_conversations"], "n_turns": metrics["n_turns"],
-            "accuracy": metrics["accuracy"], "turn_accuracy": metrics["turn_accuracy"],
+            "quality_gate": quality if kind == "business_replay" else "unavailable",
+            "n_conversations": metrics["n_conversations"],
+            "n_turns": metrics["n_turns"],
+            "accuracy": metrics["accuracy"],
+            "turn_accuracy": metrics["turn_accuracy"],
             "confusion": metrics["confusion"],
             "provider_mode": metrics.get("provider_mode", "server_configured"),
             "reserved_micros": metrics.get("reserved_micros"),
-            "field_f1": metrics.get("field_f1"), "evidence_hits": metrics.get("evidence_hits"),
+            "field_f1": metrics.get("field_f1"),
+            "evidence_hits": metrics.get("evidence_hits"),
             "evidence_support": metrics.get("evidence_support"),
             "skipped_turns": metrics.get("skipped_turns"),
-            "ticket_missed": metrics["ticket_missed"], "ticket_false": metrics["ticket_false"],
-            "handoff_missed": metrics["handoff_missed"], "handoff_false": metrics["handoff_false"],
+            "ticket_missed": metrics["ticket_missed"],
+            "ticket_false": metrics["ticket_false"],
+            "handoff_missed": metrics["handoff_missed"],
+            "handoff_false": metrics["handoff_false"],
         }
 
     async def run(self) -> None:
@@ -173,16 +200,34 @@ class Run:
             await api(self.client, self.path, "fail", token=self.job["token"], **failure.failure)
         except httpx.HTTPError:
             LOG.exception("eval task business or gateway API call failed")
-            await api(self.client, self.path, "fail", token=self.job["token"],
-                      error="worker_http_error", retryable=True)
+            await api(
+                self.client,
+                self.path,
+                "fail",
+                token=self.job["token"],
+                error="worker_http_error",
+                retryable=True,
+            )
         except (KeyError, ValueError, FileNotFoundError, SystemExit):
             LOG.exception("eval task input validation failed")
-            await api(self.client, self.path, "fail", token=self.job["token"],
-                      error="invalid_input", retryable=False)
+            await api(
+                self.client,
+                self.path,
+                "fail",
+                token=self.job["token"],
+                error="invalid_input",
+                retryable=False,
+            )
         except Exception as exc:
             LOG.warning("eval task failed with %s", type(exc).__name__)
-            await api(self.client, self.path, "fail", token=self.job["token"],
-                      error="evaluation_error", retryable=True)
+            await api(
+                self.client,
+                self.path,
+                "fail",
+                token=self.job["token"],
+                error="evaluation_error",
+                retryable=True,
+            )
         finally:
             beat.cancel()
             await asyncio.gather(beat, return_exceptions=True)
@@ -191,16 +236,24 @@ class Run:
 async def process(message: AbstractIncomingMessage, client: httpx.AsyncClient) -> None:
     try:
         event = json.loads(message.body)
-        if (not isinstance(event, dict)
-                or not {"event_id", "job_id", "generation", "contract_version"}.issubset(event)
-                or set(event) - {"event_id", "job_id", "generation", "contract_version",
-                                 "traceparent", "tracestate"}
-                or any(not isinstance(event.get(key, ""), str) or len(event.get(key, "")) > 512
-                       for key in ("traceparent", "tracestate"))
-                or type(event["contract_version"]) is not int or event["contract_version"] != 1
-                or type(event["generation"]) is not int or event["generation"] < 0
-                or any(not isinstance(event[key], str) or str(UUID(event[key])) != event[key]
-                       for key in ("event_id", "job_id"))):
+        if (
+            not isinstance(event, dict)
+            or not {"event_id", "job_id", "generation", "contract_version"}.issubset(event)
+            or set(event)
+            - {"event_id", "job_id", "generation", "contract_version", "traceparent", "tracestate"}
+            or any(
+                not isinstance(event.get(key, ""), str) or len(event.get(key, "")) > 512
+                for key in ("traceparent", "tracestate")
+            )
+            or type(event["contract_version"]) is not int
+            or event["contract_version"] != 1
+            or type(event["generation"]) is not int
+            or event["generation"] < 0
+            or any(
+                not isinstance(event[key], str) or str(UUID(event[key])) != event[key]
+                for key in ("event_id", "job_id")
+            )
+        ):
             raise ValueError
     except (ValueError, TypeError):
         await message.reject(requeue=False)
@@ -213,13 +266,16 @@ async def process(message: AbstractIncomingMessage, client: httpx.AsyncClient) -
         context=parent,
         attributes={"evaluation.job.type": event.get("type", "async")},
     ):
-        response = await client.post(path + "claim", json=event)
-        response.raise_for_status()
-        claim = response.json()
+        claim = await api(client, path, "claim", **event)
         if claim["claimed"]:
             job = claim["job"]
-            job = {"token": job["token"], "claim_no": job["number"],
-                   "run_id": job["runId"], "type": job["type"], "config": job["config"]}
+            job = {
+                "token": job["token"],
+                "claim_no": job["number"],
+                "run_id": job["runId"],
+                "type": job["type"],
+                "config": job["config"],
+            }
             await Run(client, path, job).run()
     await message.ack()
 
@@ -228,19 +284,24 @@ async def main() -> None:
     get_tracer()
     token = os.environ["EVAL_WORKER_TOKEN"]
     password = os.environ["EVAL_PASSWORD"]
-    async with httpx.AsyncClient(base_url=API, timeout=15,
-            headers={"X-Worker-Token": token}, trust_env=False) as client:
+    async with httpx.AsyncClient(
+        base_url=API, timeout=15, headers={"X-Worker-Token": token}, trust_env=False
+    ) as client:
         while True:
             try:
                 async with await aio_pika.connect(
                     host=os.getenv("EVAL_MQ_HOST", "127.0.0.1"),
                     port=int(os.getenv("EVAL_MQ_PORT", "5673")),
-                    virtualhost="patchbay", login="patchbay", password=password, timeout=5,
+                    virtualhost="patchbay",
+                    login="patchbay",
+                    password=password,
+                    timeout=5,
                 ) as connection:
                     channel = await connection.channel()
                     await channel.set_qos(prefetch_count=1)
                     queue = await channel.declare_queue(
-                        "evaluation.tasks.v1", durable=True,
+                        "evaluation.tasks.v1",
+                        durable=True,
                         arguments={"x-dead-letter-exchange": "model-patchbay.tasks.dlx"},
                     )
                     async with queue.iterator() as iterator:

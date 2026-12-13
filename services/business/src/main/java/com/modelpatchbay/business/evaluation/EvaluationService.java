@@ -71,6 +71,11 @@ public class EvaluationService {
         return findById(jobId);
     }
 
+    public java.util.List<EvaluationView> recent() {
+        return jdbc.query("SELECT * FROM evaluation_jobs ORDER BY created_at DESC LIMIT 50",
+                (rs,i) -> view(row(rs)));
+    }
+
     public EvaluationView get(String jobId) {
         return findById(jobId);
     }
@@ -116,14 +121,18 @@ public class EvaluationService {
                 rs.getInt("retry_count"), rs.getObject("next_attempt_at", OffsetDateTime.class),
                 rs.getString("last_error_code"), rs.getString("last_error_message"),
                 rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class),
-                rs.getInt("claim_no"), rs.getString("request_id"));
+                rs.getInt("claim_no"), rs.getString("request_id"),readMap(rs.getString("frozen_config")));
     }
 
     private EvaluationView view(EvaluationRow row) {
+        var comparable = new TreeMap<>(row.frozen());
+        comparable.remove("profile");
+        var inputs = new TreeMap<>(row.frozen());
+        inputs.keySet().removeAll(java.util.Set.of("runtime","manifest"));
         return new EvaluationView(row.jobId(), row.runId(), row.type(), row.status(), row.progress(), row.retryCount(),
                 row.nextAttemptAt(), row.errorCode(), row.errorMessage(), "/api/evaluations/" + row.jobId() + "/report",
                 row.createdAt(), row.updatedAt(), row.claimNo(), row.requestId(),
-                "/api/evaluations/" + row.jobId());
+                inputs, fingerprint(row.type(),comparable), "/api/evaluations/" + row.jobId());
     }
 
     private String fingerprint(String type, Map<String, Object> config) {
@@ -159,5 +168,5 @@ public class EvaluationService {
     private record EvaluationRow(String jobId, String runId, String type, String fingerprint, String status,
                                  Map<String, Object> progress, int retryCount, OffsetDateTime nextAttemptAt,
                                  String errorCode, String errorMessage, OffsetDateTime createdAt,
-                                 OffsetDateTime updatedAt, int claimNo, String requestId) {}
+                                 OffsetDateTime updatedAt, int claimNo, String requestId, Map<String,Object> frozen) {}
 }

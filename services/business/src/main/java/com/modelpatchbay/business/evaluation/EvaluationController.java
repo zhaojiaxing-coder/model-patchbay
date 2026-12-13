@@ -26,6 +26,11 @@ public class EvaluationController {
         return ApiResponse.ok(service.submit(request));
     }
 
+    @GetMapping
+    public ApiResponse<java.util.List<EvaluationView>> recent() {
+        return ApiResponse.ok(service.recent());
+    }
+
     @GetMapping("/{jobId}")
     public ApiResponse<EvaluationView> get(@PathVariable String jobId) {
         return ApiResponse.ok(service.get(jobId));

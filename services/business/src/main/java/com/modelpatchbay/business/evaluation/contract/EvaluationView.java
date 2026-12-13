@@ -18,5 +18,7 @@ public record EvaluationView(
         OffsetDateTime updatedAt,
         int claimNo,
         String requestId,
+        Map<String,Object> config,
+        String comparisonKey,
         String statusUrl
 ) {}

@@ -119,7 +119,7 @@ class Completion:
                 attempt_no=plan.attempt_no, idempotency_key=key,
                 trace=self._trace(plan, time.perf_counter(), denied.code, 0))
             if denied.code == "provider_circuit_open" and plan.attempt_no == 1:
-                return await self._reserve_and_acquire(self.planner.fallback(), key)
+                return await self._reserve_and_acquire(self.planner.fallback(plan), key)
             raise
         except Exception as unavailable:
             await run_in_threadpool(self.ledger.release, request_id=self.request_id,

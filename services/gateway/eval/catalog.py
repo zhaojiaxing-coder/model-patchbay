@@ -22,6 +22,9 @@ def catalog() -> dict:
     providers = build_providers()
     runtime = {
         "executor": digest(*[p.read_text() for p in sorted(ROOT.glob("*.py"))]),
+        "router": digest(
+            *[p.read_text() for p in sorted((ROOT.parent / "app/routing").glob("*.py"))]
+        ),
         "prompt": settings.default_prompt_version,
         "currency": settings.currency,
         "models": {

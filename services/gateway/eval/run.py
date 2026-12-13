@@ -10,6 +10,7 @@ from app.config import settings
 from app.ledger import Ledger
 from app.main import build_providers, create_app
 from app.providers import FakeProvider
+from app.routing.router import PROFILES
 
 from .identity import run_id_or_new
 from .policy import build_policy
@@ -49,7 +50,7 @@ async def run(args: argparse.Namespace) -> None:
             else "real"
         )
         app = create_app(ledger=ledger, providers=providers, eval_mode=True)
-        policy = build_policy("multi_signal" if args.profile == "multi_signal" else "rule")
+        policy = build_policy("rule")
         runner = EvalRunner(
             app=app,
             ledger=ledger,
@@ -106,7 +107,7 @@ def main() -> None:
     parser.add_argument(
         "--profile",
         default="rule",
-        choices=["rule", "all_cheap", "all_strong", "multi_signal"],
+        choices=PROFILES,
     )
     parser.add_argument("--split", default=None, choices=[None, "dev", "holdout"])
     parser.add_argument("--limit", type=int, default=None)

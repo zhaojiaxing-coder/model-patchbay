@@ -323,3 +323,30 @@ async def test_duplicate_eval_ids_rejected_before_first_call(ledger, duplicate):
     with pytest.raises(ValueError, match="duplicate"):
         await runner.run([sample] if duplicate == "turn" else [sample, sample])
     assert not provider.calls
+
+
+def test_policy_selection_obeys_server_and_fallback_uses_other_tier(ledger, scope, monkeypatch):
+    # Plan 7: production and evaluation share one pre-generation selection rule.
+    from app.routing.attempts import AttemptPlanner
+    from app.routing.router import build_catalog
+    from app.schemas import ChatMessage
+
+    ledger.ensure_budget(scope, 1000000, "CNY")
+    providers = {k: FakeProvider(k) for k in ("cheap", "strong")}
+    messages = [{"role": "user", "content": "还是没有解决"}]
+    data = {"messages": messages, "metadata": {"scope": scope, "route_profile": "all_strong"}}
+
+    def tier(evaluation):
+        client = TestClient(create_app(ledger=ledger, providers=providers, eval_mode=evaluation))
+        return client.post("/v1/chat/completions", json=data).json()["metadata"]["provider"]
+
+    monkeypatch.setenv("ROUTING_PROFILE", "rule")
+    assert tier(False) == "cheap"
+    assert tier(True) == "strong"
+    data["metadata"]["route_profile"] = "multi_signal"
+    monkeypatch.setenv("ROUTING_PROFILE", "multi_signal")
+    assert tier(False) == tier(True) == "strong"
+    planner = AttemptPlanner(
+        providers, build_catalog(), "faq_answer", [ChatMessage(**messages[0])], 128, "multi_signal"
+    )
+    assert planner.fallback(planner.primary(None)).route.provider == "cheap"

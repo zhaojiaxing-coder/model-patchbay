@@ -48,7 +48,8 @@ class EvaluationCatalog {
         config.put("runtime",manifest.get(type));
         if (gateway) {
             Object profile = input.getOrDefault("profile", "rule");
-            if (!Set.of("rule","multi_signal","all_cheap","all_strong").contains(profile)) throw invalid();
+            if (!Set.of("rule","multi_signal","all_cheap","all_strong","keyword","context","history",
+                    "no_history","no_keyword","no_context").contains(profile)) throw invalid();
             if (!(input.getOrDefault("max_output_tokens", 128) instanceof Integer tokens)
                     || tokens < 1 || tokens > 4096) throw invalid();
             String raw = String.valueOf(input.getOrDefault("budget","1"));

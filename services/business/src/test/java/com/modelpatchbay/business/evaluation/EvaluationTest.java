@@ -107,4 +107,30 @@ class EvaluationTest {
         assertThat(claims.claim(job.jobId(), event, 0)).isNull();
         assertThat(db.queryForObject("SELECT count(*) FROM evaluation_reports WHERE job_id=?", Integer.class, job.jobId())).isOne();
     }
+
+    @Test void compareOnlyAlignedRunsAndWithholdPrivateConfiguration() {
+        var first=jobs.submit(request);
+        assertThat(jobs.recent()).anyMatch(j -> j.jobId().equals(first.jobId()));
+        assertThat(first.config()).doesNotContainKeys("runtime","manifest");
+        assertThat(first.comparisonKey()).hasSize(64);
+        assertThatThrownBy(() -> jobs.submit(new CreateEvaluationRequest("gateway_compare",
+                Map.of("dataset","seed","profile","no_context"),key)))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void exhaustedRetriesEmitOneDeadLetterAndFenceExpiredOwners() {
+        String id=jobs.submit(request).jobId();
+        for (int i=0;i<=3;i++) {
+            String event=db.queryForObject("SELECT event_id FROM outbox_events WHERE job_id=? AND generation=?",
+                    String.class,id,i);
+            if (i>0) db.update("UPDATE evaluation_jobs SET status='QUEUED',next_attempt_at=NULL WHERE job_id=?",id);
+            var claim=claims.claim(id,event,i);
+            claims.fail(id,claim.token(),"timeout",null,true);
+            assertThatThrownBy(()->claims.renew(id,claim.token())).isInstanceOf(ResponseStatusException.class);
+        }
+        assertThat(jobs.get(id).status()).isEqualTo("FAILED");
+        assertThat(jobs.get(id).retryCount()).isEqualTo(3);
+        assertThat(db.queryForObject("SELECT count(*) FROM outbox_events WHERE job_id=? AND routing_key='evaluation.dead'",
+                Integer.class,id)).isOne();
+    }
 }

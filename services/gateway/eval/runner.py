@@ -35,6 +35,8 @@ class TurnResult:
     handoff_state: str = "none"
     business_trace_id: str | None = None
     error: str | None = None
+    tier: str | None = None
+    route_reason: str | None = None
 
 
 @dataclass
@@ -139,6 +141,7 @@ class EvalRunner:
                     metadata = {
                         "task": decision.task,
                         "scope": scope,
+                        "route_profile": self.profile,
                         "session_id": session_id,
                         "turn_id": turn.turn_id,
                         "idempotency_key": idempotency_key,
@@ -198,6 +201,8 @@ class EvalRunner:
                             predicted_action=decision.action,
                             task=decision.task,
                             response=content,
+                            tier=meta.get("provider"),
+                            route_reason=meta.get("route_reason"),
                             request_id=request_id,
                             cost=float(meta.get("cost", 0.0)),
                             latency_ms=int(meta.get("latency_ms", 0)),

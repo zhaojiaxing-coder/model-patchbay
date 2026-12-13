@@ -49,9 +49,12 @@ class StreamingChat:
         force_tier: str | None = None,
         resilience: Resilience | None = None,
         started: float | None = None,
+        profile: str = "rule",
     ) -> None:
         self.ledger = ledger
-        self.planner = AttemptPlanner(providers, catalog, task, request.messages, max_output_tokens)
+        self.planner = AttemptPlanner(
+            providers, catalog, task, request.messages, max_output_tokens, profile
+        )
         self.request = request
         self.task = task
         self.scope = scope
@@ -93,7 +96,7 @@ class StreamingChat:
         except OutboundDenied as denied:
             if denied.code != "provider_circuit_open":
                 raise
-            fallback = self.planner.fallback()
+            fallback = self.planner.fallback(self.primary)
             self.current = fallback
             self.fallback_used = True
             self.route_reason = f"{self.primary.route.reason}; fallback={fallback.route.reason}"
@@ -123,8 +126,11 @@ class StreamingChat:
                             yield self.frames.delta(event)
                         elif event.kind == "done":
                             await self._finish(plan, event)
-                            PROVIDER_CALLS.labels(plan.route.provider, plan.route.model,
-                                                  "incomplete" if event.incomplete else "ok").inc()
+                            PROVIDER_CALLS.labels(
+                                plan.route.provider,
+                                plan.route.model,
+                                "incomplete" if event.incomplete else "ok",
+                            ).inc()
                             await self._finish_permit(not event.incomplete)
                             if not self.terminal_sent:
                                 self.terminal_sent = True
@@ -155,7 +161,7 @@ class StreamingChat:
                     if self.state == "PRE_CONTENT" and not self.fallback_used:
                         self.fallback_used = True
                         await self._release(plan)
-                        fallback = self.planner.fallback()
+                        fallback = self.planner.fallback(self.primary)
                         self.current = fallback
                         self.route_reason = (
                             f"{self.primary.route.reason}; fallback={fallback.route.reason}"
@@ -200,18 +206,27 @@ class StreamingChat:
                 yield self.frames.error(TraceStatus.INTERNAL_ERROR, str(exc))
                 yield self.frames.done_incomplete(TraceStatus.INTERNAL_ERROR, self.fallback_used)
         finally:
-            STREAM_END.labels("cancel" if not self.terminal_sent else
-                              "visible" if self.first_token_observed else "empty").inc()
+            STREAM_END.labels(
+                "cancel"
+                if not self.terminal_sent
+                else "visible"
+                if self.first_token_observed
+                else "empty"
+            ).inc()
             if not self.closed:
                 await self._start_cleanup(self.current or plan, status=TraceStatus.CANCELLED)
 
     # -- ledger ---------------------------------------------------------
 
     async def _provider_stream(self, plan: AttemptPlan) -> AsyncIterator[StreamEvent]:
-        with tracer().start_as_current_span("gateway.provider.stream", attributes={
-            "provider.name": plan.route.provider, "provider.model": plan.route.model,
-            "provider.attempt": plan.attempt_no,
-        }):
+        with tracer().start_as_current_span(
+            "gateway.provider.stream",
+            attributes={
+                "provider.name": plan.route.provider,
+                "provider.model": plan.route.model,
+                "provider.attempt": plan.attempt_no,
+            },
+        ):
             async for event in plan.provider.stream(
                 self.request.messages, plan.route.model, max_tokens=self.max_output_tokens
             ):
@@ -231,14 +246,20 @@ class StreamingChat:
                 self.task, plan.route.provider, plan.route.model, workload=workload
             )
         except OutboundDenied:
-            await self.io.run(self.ledger.release, request_id=self.request_id,
+            await self.io.run(
+                self.ledger.release,
+                request_id=self.request_id,
                 attempt_no=plan.attempt_no,
-                trace=self._trace_kwargs(plan, "provider_rejected", 0, incomplete=True))
+                trace=self._trace_kwargs(plan, "provider_rejected", 0, incomplete=True),
+            )
             raise
         except Exception as unavailable:
-            await self.io.run(self.ledger.release, request_id=self.request_id,
+            await self.io.run(
+                self.ledger.release,
+                request_id=self.request_id,
                 attempt_no=plan.attempt_no,
-                trace=self._trace_kwargs(plan, "outbound_control_unavailable", 0, incomplete=True))
+                trace=self._trace_kwargs(plan, "outbound_control_unavailable", 0, incomplete=True),
+            )
             raise OutboundControlUnavailable from unavailable
 
     async def _finish_permit(self, success: bool | None) -> None:

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from app.routing.pricing import Price, estimate_prompt_tokens, max_cost_micros, price_for
-from app.routing.router import ModelConfig, Route, fallback_route, force_route, route
+from app.routing.router import ModelConfig, Route, fallback_route, force_route, select_route
 from app.schemas import ChatMessage
 
 if TYPE_CHECKING:
@@ -41,17 +41,25 @@ class AttemptPlanner:
     task: str
     messages: list[ChatMessage]
     max_output_tokens: int
+    profile: str = "rule"
 
     def primary(self, force_tier: str | None) -> AttemptPlan:
         chosen = (
             force_route(self.task, force_tier, self.catalog)
             if force_tier is not None
-            else route(self.task, self.catalog)
+            else select_route(
+                self.task,
+                self.catalog,
+                self.profile,
+                [m.content for m in self.messages if m.role == "user"],
+            )
         )
         return self._plan(chosen, attempt_no=1)
 
-    def fallback(self) -> AttemptPlan:
-        return self._plan(fallback_route(self.task, self.catalog), attempt_no=2)
+    def fallback(self, primary: AttemptPlan) -> AttemptPlan:
+        return self._plan(
+            fallback_route(self.task, self.catalog, primary.route.provider), attempt_no=2
+        )
 
     def _plan(self, chosen: Route, attempt_no: int) -> AttemptPlan:
         price = price_for(chosen.provider, chosen.model)
