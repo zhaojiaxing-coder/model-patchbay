@@ -80,7 +80,9 @@ class Completion:
                     "provider_error" if isinstance(exc, ProviderError) else "internal_error"
                 )
                 PROVIDER_CALLS.labels(plan.route.provider, plan.route.model, result_type).inc()
-                await self._finish_permit(permit, isinstance(exc, ProviderError))
+                await self._finish_permit(
+                    permit, exc.breaker_result if isinstance(exc, ProviderError) else None
+                )
                 status = (
                     TraceStatus.PROVIDER_ERROR
                     if isinstance(exc, ProviderError)

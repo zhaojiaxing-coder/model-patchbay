@@ -1,14 +1,22 @@
+rule_files: [/etc/prometheus/alerts.yml]
 global:
   scrape_interval: 5s
 scrape_configs:
-  - job_name: gateway
-    metrics_path: /metrics
+  - job_name: application-host
+    file_sd_configs:
+      - files: [/etc/prometheus/host-targets.json]
+    relabel_configs:
+      - source_labels: [metrics_path]
+        target_label: __metrics_path__
+      - source_labels: [app_job]
+        target_label: job
+  - job_name: rabbitmq
+    metrics_path: /metrics/per-object
     static_configs:
-      - targets: [host.docker.internal:18000]
-  - job_name: business
-    metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: [host.docker.internal:18080]
+      - targets: [rabbitmq:15692]
   - job_name: otel-collector
     static_configs:
       - targets: [otel-collector:8889]
+  - job_name: postgres
+    static_configs:
+      - targets: [postgres-exporter:9187]

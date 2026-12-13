@@ -38,3 +38,4 @@ data/
 tmp/
 .pgdata/
 services/gateway/eval/reports/
+observability/host-targets.json

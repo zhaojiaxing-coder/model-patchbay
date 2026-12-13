@@ -25,6 +25,7 @@ services:
     ports:
       - "127.0.0.1:5673:5672"
       - "127.0.0.1:15673:15672"
+      - "127.0.0.1:15692:15692"
     volumes:
       - middleware-rabbitmq:/var/lib/rabbitmq
     healthcheck:
@@ -85,9 +86,26 @@ services:
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/host-targets.json:/etc/prometheus/host-targets.json:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
       - middleware-prometheus:/prometheus
     ports:
       - "127.0.0.1:9090:9090"
+    depends_on:
+      - postgres-exporter
+
+  postgres-exporter:
+    profiles: [full]
+    image: ${POSTGRES_EXPORTER_IMAGE:-prometheuscommunity/postgres-exporter:v0.18.1}
+    environment:
+      DATA_SOURCE_URI: "postgres:5432/model_patchbay_business?sslmode=disable"
+      DATA_SOURCE_USER: patchbay
+      DATA_SOURCE_PASS: ${EVAL_PASSWORD:?set EVAL_PASSWORD}
+    ports:
+      - "127.0.0.1:9187:9187"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   tempo:
     profiles: [full]
@@ -108,6 +126,8 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - ./observability/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - ./observability/dashboard-provider.yml:/etc/grafana/provisioning/dashboards/patchbay.yml:ro
+      - ./observability/dashboards:/var/lib/patchbay:ro
       - middleware-grafana:/var/lib/grafana
     ports:
       - "127.0.0.1:3000:3000"

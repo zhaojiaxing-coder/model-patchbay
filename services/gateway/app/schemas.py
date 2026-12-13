@@ -52,6 +52,7 @@ class ChatResponse(BaseModel):
 
 
 class TraceResponse(BaseModel):
+    attempts: list[dict[str, Any]] = Field(default_factory=list)
     request_id: str
     session_id: str | None = None
     task: str | None = None

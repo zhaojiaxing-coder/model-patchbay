@@ -16,6 +16,11 @@ def get_trace(pool: ConnectionPool, request_id: str) -> dict | None:
             return None
         return {
             "request_id": row["request_id"],
+            "attempts": conn.execute(
+                "SELECT attempt_no,provider,model,status,reserved_micros,settled_micros,"
+                "overage_micros,usage_source,price_version,created_at,updated_at "
+                "FROM attempts WHERE request_id=%s ORDER BY attempt_no", (request_id,)
+            ).fetchall(),
             "session_id": row["session_id"],
             "task": row["task"],
             "route_reason": row["route_reason"],
@@ -34,7 +39,9 @@ def insert_trace(
     conn: Connection, request_id: str, trace: dict[str, Any], *, replace: bool = True
 ) -> None:
     conflict = (
-        "DO UPDATE SET status = EXCLUDED.status, total_cost_micros = EXCLUDED.total_cost_micros, "
+        "DO UPDATE SET provider=EXCLUDED.provider,model=EXCLUDED.model, "
+        "route_reason=EXCLUDED.route_reason,status = EXCLUDED.status, "
+        "total_cost_micros = EXCLUDED.total_cost_micros, "
         "latency_ms = EXCLUDED.latency_ms"
         if replace
         else "DO NOTHING"

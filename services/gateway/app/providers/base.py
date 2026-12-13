@@ -31,7 +31,13 @@ class StreamEvent:
 
 
 class ProviderError(Exception):
-    pass
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def breaker_result(self) -> bool | None:
+        return None if self.status is not None and self.status < 500 else False
 
 
 class Provider(Protocol):

@@ -22,7 +22,7 @@ from app.routing.attempts import AttemptPlan, AttemptPlanner
 from app.routing.pricing import cost_micros
 from app.routing.router import ModelConfig
 from app.schemas import ChatRequest
-from app.telemetry import PROVIDER_CALLS, tracer
+from app.telemetry import FIRST_TOKEN_LATENCY, PROVIDER_CALLS, STREAM_END, UPSTREAM_FIRST, tracer
 
 
 class StreamingChat:
@@ -48,6 +48,7 @@ class StreamingChat:
         currency: str,
         force_tier: str | None = None,
         resilience: Resilience | None = None,
+        started: float | None = None,
     ) -> None:
         self.ledger = ledger
         self.planner = AttemptPlanner(providers, catalog, task, request.messages, max_output_tokens)
@@ -76,7 +77,8 @@ class StreamingChat:
         self.closed = False
         self.terminal_sent = False
         self.io = StreamIO()
-        self.started = time.perf_counter()
+        self.started = started if started is not None else time.perf_counter()
+        self.first_token_observed = False
 
     @property
     def cleanup_task(self) -> asyncio.Task | None:
@@ -105,16 +107,25 @@ class StreamingChat:
                 plan = self.current
                 assert plan is not None
                 try:
+                    outbound = time.perf_counter()
                     async for event in self._provider_stream(plan):
                         if event.kind == "delta":
                             if event.visible:
                                 self.state = "COMMITTED"
+                                if not self.first_token_observed:
+                                    FIRST_TOKEN_LATENCY.labels(
+                                        plan.route.provider, plan.route.model
+                                    ).observe(time.perf_counter() - self.started)
+                                    UPSTREAM_FIRST.labels(plan.route.provider).observe(
+                                        time.perf_counter() - outbound
+                                    )
+                                    self.first_token_observed = True
                             yield self.frames.delta(event)
                         elif event.kind == "done":
                             await self._finish(plan, event)
                             PROVIDER_CALLS.labels(plan.route.provider, plan.route.model,
                                                   "incomplete" if event.incomplete else "ok").inc()
-                            await self._finish_permit(True)
+                            await self._finish_permit(not event.incomplete)
                             if not self.terminal_sent:
                                 self.terminal_sent = True
                                 yield self.frames.done(
@@ -127,6 +138,7 @@ class StreamingChat:
                             return
 
                     # Provider ended without a terminal done event.
+                    await self._finish_permit(False)
                     await self._incomplete(plan, "missing_done")
                     if not self.terminal_sent:
                         self.terminal_sent = True
@@ -139,7 +151,7 @@ class StreamingChat:
                     PROVIDER_CALLS.labels(
                         plan.route.provider, plan.route.model, "provider_error"
                     ).inc()
-                    await self._finish_permit(False)
+                    await self._finish_permit(exc.breaker_result)
                     if self.state == "PRE_CONTENT" and not self.fallback_used:
                         self.fallback_used = True
                         await self._release(plan)
@@ -188,6 +200,8 @@ class StreamingChat:
                 yield self.frames.error(TraceStatus.INTERNAL_ERROR, str(exc))
                 yield self.frames.done_incomplete(TraceStatus.INTERNAL_ERROR, self.fallback_used)
         finally:
+            STREAM_END.labels("cancel" if not self.terminal_sent else
+                              "visible" if self.first_token_observed else "empty").inc()
             if not self.closed:
                 await self._start_cleanup(self.current or plan, status=TraceStatus.CANCELLED)
 

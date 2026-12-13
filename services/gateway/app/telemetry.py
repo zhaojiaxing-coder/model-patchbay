@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from threading import Lock
 
-from prometheus_client import CollectorRegistry, Counter, Histogram, make_asgi_app
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, make_asgi_app
 
 registry = CollectorRegistry()
 HTTP_REQUESTS = Counter(
@@ -18,6 +18,10 @@ HTTP_DURATION = Histogram(
 PROVIDER_CALLS = Counter(
     "gateway_provider_calls_total", "Provider call results", ("provider", "model", "result"),
     registry=registry,
+)
+FIRST_TOKEN_LATENCY = Histogram(
+    "gateway_first_token_latency_seconds", "Time from stream start to first visible token",
+    ("provider", "model"), registry=registry,
 )
 
 _lock = Lock()
@@ -56,3 +60,17 @@ def tracer():
 
 def metrics_app():
     return make_asgi_app(registry=registry)
+
+POOL_WAIT = Histogram("gateway_pool_wait_seconds", "Time to acquire a ledger connection",
+                      registry=registry)
+LOCK_WAIT = Histogram("gateway_budget_lock_seconds", "Budget row lock including SQL round trip",
+                      registry=registry)
+UPSTREAM_FIRST = Histogram("gateway_upstream_first_seconds", "First visible provider output",
+                           ("provider",), registry=registry)
+STREAM_END = Counter("gateway_stream_end_total", "Stream terminal state", ("state",),
+                     registry=registry)
+
+LEDGER_TOTAL = Gauge("gateway_ledger_micros", "Ledger totals, settled includes overage",
+                     ("kind",), registry=registry)
+UNKNOWN_COUNT = Gauge("gateway_unknown_count", "Unknown attempts", registry=registry)
+UNKNOWN_AGE = Gauge("gateway_unknown_oldest_seconds", "Oldest unknown age", registry=registry)

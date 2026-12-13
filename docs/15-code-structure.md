@@ -89,3 +89,5 @@ eval/                                离线网关与真实 Java 业务回放
 - [Python 结构测试](../services/gateway/tests/test_architecture.py) 随 pytest 运行。解析静态导入，包括相对导入，检查顶层模块的依赖方向与环，禁止 app 引入 eval。动态导入不在检查范围内。
 - 修改路由时先看 [AttemptPlanner](../services/gateway/app/routing/attempts.py)。改流式提交点看 [StreamingChat](../services/gateway/app/execution/streaming/engine.py)。改事务看 [Ledger](../services/gateway/app/ledger/store.py)，避免在 SQL 辅助模块提交事务。
 - 修改同轮重放时联读 [TurnIdentity](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnIdentity.java)、[TurnClaims](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnClaims.java) 和 [TurnService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnService.java)。测试入口和独立数据库参数见 [Java](../services/business/README.md) 与 [网关](../services/gateway/README.md)。
+
+网关入口和执行器可以依赖 resilience 与 telemetry，账本只使用 telemetry 计时。两者都不能反向依赖执行器。业务库的任务、领取、报告、Outbox 与受控 Worker 入口在 evaluation 包内。

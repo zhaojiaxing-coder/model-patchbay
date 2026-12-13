@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from secrets import randbits
+from time import perf_counter
 from typing import Any
 
 from psycopg import Connection
@@ -14,6 +16,7 @@ from app.enums import AttemptStatus
 from app.ledger.money import as_float
 from app.ledger.schema import SCHEMA
 from app.schemas import ChatResponse
+from app.telemetry import LOCK_WAIT, POOL_WAIT, tracer
 
 from . import idempotency, traces
 
@@ -140,6 +143,20 @@ class Ledger:
             row = conn.execute("SELECT 1 FROM budgets WHERE scope = %s", (scope,)).fetchone()
             return row is not None
 
+    @contextmanager
+    def _connection(self) -> Iterator[Connection]:
+        started = perf_counter()
+        with self.pool.connection() as conn:
+            POOL_WAIT.observe(perf_counter() - started)
+            yield conn
+
+    @staticmethod
+    def _lock_budget(conn: Connection, scope: str) -> dict | None:
+        with LOCK_WAIT.time(), tracer().start_as_current_span("ledger.lock_budget"):
+            return conn.execute(
+                "SELECT * FROM budgets WHERE scope = %s FOR UPDATE", (scope,)
+            ).fetchone()
+
     def reserve(
         self,
         *,
@@ -156,12 +173,9 @@ class Ledger:
         if amount_micros <= 0:
             raise ValueError("amount_micros must be positive")
 
-        with self.pool.connection() as conn:
+        with self._connection() as conn:
             with conn.transaction():
-                budget = conn.execute(
-                    "SELECT * FROM budgets WHERE scope = %s FOR UPDATE",
-                    (scope,),
-                ).fetchone()
+                budget = self._lock_budget(conn, scope)
                 if budget is None:
                     raise LedgerError(f"budget scope not initialized: {scope}")
                 if budget["currency"] != currency:
@@ -289,7 +303,7 @@ class Ledger:
         usage_source: str | None = None,
     ) -> Attempt:
         # Lock order is always budget -> attempt -> idempotency key.
-        with self.pool.connection() as conn, conn.transaction():
+        with self._connection() as conn, conn.transaction():
             info = conn.execute(
                 "SELECT scope FROM attempts WHERE request_id=%s AND attempt_no=%s",
                 (request_id, attempt_no),
@@ -297,7 +311,7 @@ class Ledger:
             if info is None:
                 raise AttemptNotFound(f"attempt {request_id}/{attempt_no}")
             scope = info["scope"]
-            conn.execute("SELECT scope FROM budgets WHERE scope=%s FOR UPDATE", (scope,))
+            self._lock_budget(conn, scope)
             attempt = conn.execute(
                 "SELECT * FROM attempts WHERE request_id=%s AND attempt_no=%s FOR UPDATE",
                 (request_id, attempt_no),
@@ -395,6 +409,24 @@ class Ledger:
             ).fetchone()
             return int(row["total"])
 
+    def collect_totals(self) -> None:
+        from app.telemetry import LEDGER_TOTAL, UNKNOWN_AGE, UNKNOWN_COUNT
+
+        with self.pool.connection() as conn:
+            row = conn.execute("""
+                SELECT coalesce(sum(settled_micros),0) AS settled,
+                    coalesce(sum(overage_micros),0) AS overage,
+                    coalesce(sum(reserved_micros) FILTER
+                      (WHERE status IN ('UNKNOWN','RESERVED')),0) AS outstanding,
+                    count(*) FILTER (WHERE status='UNKNOWN') AS unknown_count,
+                    coalesce(extract(epoch FROM now()-min(created_at) FILTER
+                      (WHERE status='UNKNOWN')),0) AS age FROM attempts
+            """).fetchone()
+        for kind in ("settled", "overage", "outstanding"):
+            LEDGER_TOTAL.labels(kind).set(row[kind])
+        UNKNOWN_AGE.set(row["age"])
+        UNKNOWN_COUNT.set(row["unknown_count"])
+
     def recover_orphans(self) -> None:
         """Skip live owner sessions. Pre-upgrade reservations have no owner ID."""
         with self.pool.connection() as conn:
@@ -441,8 +473,8 @@ class Ledger:
         response = ChatResponse.model_validate(response_json)
         if response.metadata.get("request_id") != request_id or not response.choices:
             raise AttemptStateError("invalid replay snapshot")
-        with self.pool.connection() as conn, conn.transaction():
-            conn.execute("SELECT scope FROM budgets WHERE scope=%s FOR UPDATE", (scope,))
+        with self._connection() as conn, conn.transaction():
+            self._lock_budget(conn, scope)
             row = conn.execute(
                 "SELECT status FROM attempts WHERE scope=%s AND request_id=%s "
                 "AND attempt_no=1 FOR UPDATE",

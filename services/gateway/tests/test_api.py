@@ -106,6 +106,7 @@ def test_streaming_is_supported_in_m2(ledger, scope):
     response = client.post("/v1/chat/completions", json=body)
     assert response.status_code == 200
     assert "event: done" in response.text
+    assert b"gateway_first_token_latency_seconds_count" in client.get("/metrics").content
 
 
 def test_trace_endpoint(ledger, scope):
@@ -286,3 +287,29 @@ def test_redis_unavailable_fails_closed_and_releases_reservation(ledger, scope, 
     assert response.status_code == 503
     assert response.json()["detail"] == "outbound_control_unavailable"
     assert ledger.balance(scope)["reserved"] == 0
+
+
+def test_breaker_records_failures_and_trace_exposes_fallback_attempts(ledger, scope):
+    # Plan 3: an upstream failure cannot heal the circuit. Plan 8: show both attempts.
+    results = []
+
+    class Control:
+        async def acquire(self, *args, **kwargs):
+            return self
+
+        async def finish(self, result):
+            results.append(result)
+
+    client = make_client(ledger, scope, cheap=FakeProvider("cheap", fail_times=1))
+    client.app.state.resilience = Control()
+    response = client.post("/v1/chat/completions", json=payload(scope))
+    assert response.status_code == 502
+    assert results == [False]
+    client = make_client(ledger, scope, cheap=FakeProvider("cheap", fail_times=1))
+    response = client.post("/v1/chat/completions", json={**payload(scope), "stream": True})
+    import re
+    request_id = re.search(r"req_[0-9a-f]{32}", response.text).group()
+    trace = client.get(f"/v1/traces/{request_id}").json()
+    assert [a["status"] for a in trace["attempts"]] == ["RELEASED", "SETTLED"]
+    assert trace["attempts"][1]["settled_micros"] == to_micros(trace["total_cost"])
+    assert "scope" not in trace["attempts"][0]

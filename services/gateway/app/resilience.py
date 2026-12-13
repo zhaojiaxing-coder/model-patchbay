@@ -97,8 +97,9 @@ local time = redis.call('TIME')
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 local state = redis.call('HGET', KEYS[1], 'state') or 'CLOSED'
 local generation = tonumber(redis.call('HGET', KEYS[1], 'generation')) or 0
-if tonumber(ARGV[1]) < generation then return 0 end
+if tonumber(ARGV[1]) ~= generation then return 0 end
 if state == 'HALF_OPEN' then
+  if tonumber(redis.call('HGET', KEYS[1], 'probe_until') or 0) <= now then return 0 end
   if redis.call('HGET', KEYS[1], 'probe_token') ~= ARGV[2] then return 0 end
   if ARGV[3] == 'neutral' then
     redis.call('HDEL', KEYS[1], 'probe_token', 'probe_until')
@@ -186,7 +187,7 @@ class RedisResilience:
         return cls(Redis.from_url(url, socket_connect_timeout=0.5, socket_timeout=0.5))
 
     @staticmethod
-    def _keys(task: str, provider: str, model: str, workload: str) -> tuple[str, str, str]:
+    def _keys(task: str, provider: str, model: str, workload: str) -> tuple[str, str, str, str]:
         breaker_id = hashlib.sha256(f"{provider}:{model}".encode()).hexdigest()
         bucket_id = hashlib.sha256(f"{workload}:{task}:{provider}:{model}".encode()).hexdigest()
         prefix = f"patchbay:outbound:{breaker_id}"

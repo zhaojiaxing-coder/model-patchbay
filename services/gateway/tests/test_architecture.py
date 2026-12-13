@@ -11,11 +11,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SHARED = {"config", "schemas", "enums"}
 ALLOWED = {
-    "main": {"admission", "execution", "providers", "routing", "ledger"},
+    "main": {"admission", "execution", "providers", "routing", "ledger", "resilience", "telemetry"},
     "admission": {"ledger"},
-    "execution": {"providers", "routing", "ledger"},
+    "execution": {"providers", "routing", "ledger", "resilience", "telemetry"},
     "routing": {"providers"},
-    "ledger": set(),
+    "ledger": {"telemetry"},
     "providers": set(),
 }
 
@@ -60,6 +60,7 @@ def test_gateway_boundaries() -> None:
 @pytest.mark.parametrize(
     ("owner", "source"),
     [
+        ("ledger", "import app.resilience"),
         ("ledger", "from ..execution import completion"),
         ("routing", "from app.providers import FakeProvider"),
         ("routing", "from app import providers"),

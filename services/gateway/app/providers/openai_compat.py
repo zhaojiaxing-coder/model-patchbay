@@ -50,7 +50,7 @@ class OpenAICompatibleProvider:
 
         if response.status_code >= 400:
             raise ProviderError(
-                f"{self.name}: HTTP {response.status_code}: {response.text[:300]}"
+                f"{self.name}: HTTP {response.status_code}", status=response.status_code
             )
 
         try:
@@ -135,9 +135,8 @@ class OpenAICompatibleProvider:
                     headers=headers,
                 ) as response:
                     if response.status_code >= 400:
-                        body = (await response.aread()).decode("utf-8", errors="replace")
                         raise ProviderError(
-                            f"{self.name}: HTTP {response.status_code}: {body[:300]}"
+                            f"{self.name}: HTTP {response.status_code}", status=response.status_code
                         )
 
                     async for raw_line in response.aiter_lines():

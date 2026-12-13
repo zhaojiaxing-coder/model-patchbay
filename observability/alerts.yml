@@ -1,0 +1,11 @@
+groups:
+  - name: patchbay
+    rules:
+      - alert: RelaySuspended
+        expr: patchbay_outbox_suspended > 0
+      - alert: NoEvaluationConsumer
+        expr: rabbitmq_queue_messages_ready{queue="evaluation.tasks.v1"} > 0 and on(queue) rabbitmq_queue_consumers{queue="evaluation.tasks.v1"} == 0
+        for: 1m
+      - alert: GatewayUnavailable
+        expr: up{job="gateway"} == 0
+        for: 30s

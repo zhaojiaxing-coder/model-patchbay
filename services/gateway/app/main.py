@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
@@ -93,11 +95,25 @@ def create_app(
         await run_in_threadpool(ledger.recover_unstarted_claims)
         await run_in_threadpool(ledger.recover_orphans)
 
+    async def maintain() -> None:
+        while True:
+            try:
+                await run_in_threadpool(ledger.recover_orphans)
+                await run_in_threadpool(ledger.collect_totals)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Ledger maintenance: %s", type(exc).__name__)
+            await asyncio.sleep(15)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         try:
             await startup()
-            yield
+            task = asyncio.create_task(maintain())
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         finally:
             if owns_ledger:
                 await run_in_threadpool(ledger.close)
@@ -164,10 +180,12 @@ def create_app(
     async def chat_completions(
         request: ChatRequest,
     ) -> ChatResponse | JSONResponse | StreamingResponse:
+        started = time.perf_counter()
         options = await admit(request, app.state.ledger, eval_mode=app.state.eval_mode)
         try:
             if request.stream:
                 chat = StreamingChat(
+                    started=started,
                     ledger=app.state.ledger,
                     providers=app.state.providers,
                     catalog=app.state.catalog,
