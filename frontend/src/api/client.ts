@@ -19,7 +19,7 @@ interface ApiEnvelope<T> {
   data: T
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   const body = (await response.json().catch(() => null)) as ApiEnvelope<T> | null
   if (!response.ok || !body?.success) {

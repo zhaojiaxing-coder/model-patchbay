@@ -24,6 +24,17 @@ export interface SendMessageResponse {
 }
 
 export interface Trace {
+  attempts?: Array<{
+    attempt_no: number
+    provider: string
+    model: string
+    status: string
+    reserved_micros: number
+    settled_micros: number | null
+    overage_micros: number
+    created_at: string
+    updated_at: string
+  }>
   request_id: string
   session_id?: string
   task?: string

@@ -1,4 +1,5 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import { Experiments, Retrieval, Strategy } from './Experiments'
 import { Icon } from '../components/Icon'
 import { getTrace } from '../api/client'
 import { rememberTrace } from '../traceHistory'
@@ -9,6 +10,7 @@ export function GatewayPage({ history, setHistory, onChat }: {
   history: string[]
   setHistory: Dispatch<SetStateAction<string[]>>
 }) {
+  const [section, setSection] = useState('调用明细')
   const [requestId, setRequestId] = useState(history[0] ?? '')
   const [query, setQuery] = useState(() => history[0] ? { id: history[0] } : null)
   const [trace, setTrace] = useState<Trace | null>(null)
@@ -54,9 +56,15 @@ export function GatewayPage({ history, setHistory, onChat }: {
     <section className="page gateway-panel">
       <header className="page-heading">
         <h1>网关面板</h1>
-        <p>查看单次请求的路由、成本和延迟。</p>
+        <nav className="subnav" aria-label="网关视图">
+          {(import.meta.env.VITE_EXPERIMENTS === 'off' ? ['调用明细'] : ['调用明细','评测任务','检索对比','策略报告']).map(label =>
+            <button key={label} aria-pressed={section === label} onClick={() => setSection(label)}>{label}</button>)}
+        </nav>
       </header>
-      <div className="gateway-layout">
+      {section === '评测任务' && <Experiments open={id => {load(id); setSection('调用明细')}} />}
+      {section === '检索对比' && <Retrieval />}
+      {section === '策略报告' && <Strategy />}
+      {section === '调用明细' && <div className="gateway-layout">
         <section className="panel trace-history" aria-label="最近请求">
           <h2>最近请求</h2>
           <p className="muted">仅在本浏览器保留最近 20 个请求 ID。</p>
@@ -120,7 +128,7 @@ export function GatewayPage({ history, setHistory, onChat }: {
           )}
           {trace && <TraceDetails trace={trace} />}
         </section>
-      </div>
+      </div>}
     </section>
   )
 }
@@ -154,6 +162,14 @@ function TraceDetails({ trace }: { trace: Trace }) {
         {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
       {trace.status.includes('unknown_usage') && <p className="warning">用量未知，记录成本并非最终结算金额。</p>}
+      {!!trace.attempts?.length && <section className="attempts">
+        <h2>调用尝试 · 微元</h2>
+        {trace.attempts.map(a => <div key={a.attempt_no}>
+          <strong>{a.attempt_no > 1 ? '回退' : '首选'} · {a.model}</strong>
+          <span>{a.status} · {Math.max(0, Date.parse(a.updated_at)-Date.parse(a.created_at))} ms</span>
+          <p>预留 {a.reserved_micros}　实扣 {a.settled_micros ?? (a.status === 'RELEASED' ? '已释放' : '待对账')}　其中超额 {a.overage_micros}</p>
+        </div>)}
+      </section>}
       <dl className="trace-rows">
         {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}
       </dl>

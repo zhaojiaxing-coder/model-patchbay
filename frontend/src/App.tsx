@@ -41,7 +41,10 @@ export default function App() {
       </nav>
       <main>
         <div hidden={tab !== 'chat'}>
-          <ChatPage visible={tab === 'chat'} onTrace={(id) => setHistory((previous) => rememberTrace(previous, id))} />
+          <ChatPage openTrace={id => {
+            setHistory(previous => rememberTrace(previous, id))
+            setTab('gateway')
+          }} visible={tab === 'chat'} onTrace={(id) => setHistory((previous) => rememberTrace(previous, id))} />
         </div>
         {tab === 'gateway' && <GatewayPage history={history} setHistory={setHistory} onChat={() => setTab('chat')} />}
       </main>

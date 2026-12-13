@@ -43,7 +43,7 @@ interface Ticket {
   fields: Record<string, unknown>
 }
 
-export function ChatPage({ onTrace, visible = true }: { onTrace?: (id: string) => void; visible?: boolean }) {
+export function ChatPage({ onTrace, openTrace, visible = true }: { openTrace?: (id: string) => void; onTrace?: (id: string) => void; visible?: boolean }) {
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
@@ -110,6 +110,7 @@ export function ChatPage({ onTrace, visible = true }: { onTrace?: (id: string) =
         ? previous : [{ id: ticketId, fields: ticketFields }, ...previous])
     }
     setHandoffState(response.handoffState ?? 'none')
+    setRequestId(null)
     recordTrace(response.gatewayRequestId)
     setStatus(response.action === 'CLARIFY' ? 'clarifying' : 'completed')
     turnRef.current = turnId
@@ -428,6 +429,9 @@ export function ChatPage({ onTrace, visible = true }: { onTrace?: (id: string) =
               <div><dt>服务状态</dt><dd>{handoffActive ? handoffText : sessionId ? '智能客服接待中' : statusText[status]}</dd></div>
               <div><dt>关联工单</dt><dd>{tickets.length} 张</dd></div>
             </dl>
+            {requestId && openTrace && <button className="ghost" onClick={() => openTrace(requestId)}>查看本次调用</button>}
+            {!requestId && messages.length > 0 && ['completed','clarifying'].includes(status) &&
+              <p className="muted">当前轮由业务规则处理，未调用模型。</p>}
             <details>
               <summary>技术详情</summary>
               <dl>
