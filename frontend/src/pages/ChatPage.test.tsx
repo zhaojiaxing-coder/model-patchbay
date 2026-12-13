@@ -435,3 +435,18 @@ it('retries an unknown processing turn with the original text without duplicatin
   expect(document.querySelectorAll('.bubble-user')).toHaveLength(1)
   expect(element('.messages').textContent).toContain('退款约三天到账。')
 })
+
+it('removes the previous provider link after a local handoff', async () => {
+  const fetcher = chatApi()
+  fetcher.mockResolvedValueOnce(new Response(sse('done', {
+    response: { turnId: 1, reply: '退款约三天到账。', gatewayRequestId: 'req_previous' },
+  })))
+  fetcher.mockResolvedValueOnce(ok({ sessionId: 'session-1', handoffState: 'REQUESTED' }))
+  await render(<ChatPage openTrace={vi.fn()} />)
+  await type(element<HTMLTextAreaElement>('textarea'), '退款多久到账？')
+  await act(() => button('发送').click())
+  expect(button('查看本次调用')).toBeDefined()
+  await act(() => button('转人工').click())
+  expect(element('.session').textContent).not.toContain('查看本次调用')
+  expect(element('.session').textContent).not.toContain('req_previous')
+})

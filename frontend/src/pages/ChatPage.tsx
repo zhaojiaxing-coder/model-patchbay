@@ -177,6 +177,7 @@ export function ChatPage({ onTrace, openTrace, visible = true }: { openTrace?: (
     setInput('')
     setUncertain(null)
     setError(null)
+    setRequestId(null)
     setStatus('streaming')
     if (!retryUnknown && !reusePair.current) setMessages((previous) => [
       ...previous,
@@ -274,6 +275,7 @@ export function ChatPage({ onTrace, openTrace, visible = true }: { openTrace?: (
         '用户请求转人工',
         `ui-handoff-${crypto.randomUUID()}`,
       )
+      setRequestId(null)
       setHandoffState(response.handoffState)
       turnRef.current += 1
       setMessages((previous) => [

@@ -40,7 +40,16 @@ npm run test && npm run build
 PATCHBAY_FAKE_DEMO=1 npm run test:e2e
 ```
 
-[端到端脚本](../../frontend/e2e/demo.mjs)检查示例填充、发送、跳转 Trace、草稿保留、键盘焦点、按新运行 ID 核对报告、四路检索、十组策略及页面宽度。测试 33 项通过。输出在 frontend/test-results。两种桌面窗口均检查了五个页面，截图见 [desktop](desktop/)，录屏为 [1440×900](desktop/1440.webm) 与 [1280×720](desktop/1280.webm)。可在构建时用 VITE_EXPERIMENTS=off 隐藏扩展面板。手动停止和断流由前端单元测试覆盖，录屏只展示正常流程。
+[端到端脚本](../../frontend/e2e/demo.mjs)检查示例填充、发送、跳转 Trace、草稿保留、键盘焦点、按新运行 ID 核对报告、四路检索、十组策略及页面宽度。测试 34 项通过。输出在 frontend/test-results。两种桌面窗口均检查了五个页面，截图见 [desktop](desktop/)，录屏为 [1440×900](desktop/1440.webm) 与 [1280×720](desktop/1280.webm)。可在构建时用 VITE_EXPERIMENTS=off 隐藏扩展面板。录屏还覆盖首段前回退、半途断流与手动停止。
+
+复现录屏时，用以下第一条命令替换普通网关启动命令。第二条命令替换默认端到端命令。仅在专用空演示环境启用，断流可能产生需要核对的模拟预留。
+
+```bash
+(cd services/gateway && PATCHBAY_FAKE_DEMO=1 PYTHONPATH=. .venv/bin/python ../../scripts/demo-gateway.py) &
+(cd frontend && PATCHBAY_FAKE_DEMO=1 DEMO_FAILURES=1 npm run test:e2e)
+```
+
+[演示网关](../../scripts/demo-gateway.py)只监听本机并固定使用模拟模型。发送“退款多久到账？演示回退”可查看首选释放与回退结算。将后缀改为“演示断流”或“演示停止”可分别触发断流和慢速输出。断流后核对 FAILED，手动停止后查询服务端终态，允许取消前已完成的竞态。
 
 ## 观测与限流
 

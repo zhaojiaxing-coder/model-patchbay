@@ -13,6 +13,7 @@
 - `observability/otel-collector.yaml`
 - `observability/prometheus.yml`
 - `observability/tempo.yaml`
+- `scripts/demo-gateway.py`
 - `scripts/evaluation-drill.py`
 - `scripts/knowledge-drill.py`
 - `scripts/middleware.sh`
@@ -28,13 +29,19 @@
 - `docs/16-iteration-plan.md`
 - `docs/evidence/README.md`
 - `docs/evidence/changes.md`
+- `docs/evidence/desktop/1280-cancelled.png`
 - `docs/evidence/desktop/1280-chat.png`
+- `docs/evidence/desktop/1280-fallback.png`
+- `docs/evidence/desktop/1280-interrupted.png`
 - `docs/evidence/desktop/1280-jobs.png`
 - `docs/evidence/desktop/1280-search.png`
 - `docs/evidence/desktop/1280-strategy.png`
 - `docs/evidence/desktop/1280-trace.png`
 - `docs/evidence/desktop/1280.webm`
+- `docs/evidence/desktop/1440-cancelled.png`
 - `docs/evidence/desktop/1440-chat.png`
+- `docs/evidence/desktop/1440-fallback.png`
+- `docs/evidence/desktop/1440-interrupted.png`
 - `docs/evidence/desktop/1440-jobs.png`
 - `docs/evidence/desktop/1440-search.png`
 - `docs/evidence/desktop/1440-strategy.png`
@@ -54,6 +61,7 @@
 - `frontend/package.json`
 - `frontend/src/App.tsx`
 - `frontend/src/api/client.ts`
+- `frontend/src/pages/ChatPage.test.tsx`
 - `frontend/src/pages/ChatPage.tsx`
 - `frontend/src/pages/Experiments.test.tsx`
 - `frontend/src/pages/Experiments.tsx`

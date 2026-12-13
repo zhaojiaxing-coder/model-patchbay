@@ -50,6 +50,36 @@ try {
       await capture('trace')
       await button('客服').click()
       assert.equal(await page.locator('textarea').inputValue(), '保留草稿')
+      if (process.env.DEMO_FAILURES === '1') {
+        await page.locator('textarea').fill('退款多久到账？演示回退')
+        await button('发送').click()
+        await button('查看本次调用').click()
+        await page.locator('.attempts strong').nth(1).waitFor()
+        assert.equal(await page.locator('.attempts strong').count(), 2)
+        assert.match(await page.locator('.attempts').innerText(), /RELEASED[\s\S]*SETTLED/)
+        await capture('fallback')
+        for (const scenario of ['断流', '停止']) {
+          await page.reload()
+          await page.locator('textarea').fill('退款多久到账？演示'+scenario)
+          const state = page.waitForResponse(r=>r.url().includes('/turns/1'))
+          await button('发送').click()
+          if (scenario==='停止') {
+            await page.locator('.bubble-assistant').filter({hasText:'[che'}).first().waitFor()
+            await button('停止生成').click()
+          }
+          const response = await state
+          let status=(await response.json()).data.status
+          for (let i=0; i<12 && status==='PROCESSING'; i++) {
+            await page.waitForTimeout(500)
+            const next=page.waitForResponse(r=>r.url()===response.url())
+            await button('同步结果').click()
+            status=(await (await next).json()).data.status
+          }
+          assert.ok(['FAILED','COMPLETED'].includes(status), status)
+          if(scenario==='断流') assert.equal(status,'FAILED')
+          await capture(scenario==='断流'?'interrupted':'cancelled')
+        }
+      }
       await button('网关面板').click()
       await button('调用明细').focus()
       await page.keyboard.press('Tab')
