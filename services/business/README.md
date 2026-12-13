@@ -19,8 +19,7 @@ The manual handoff response replays the ticket total at completion. Ordinary mes
 - **Never**: call a Provider from Java; use LangChain4j `ChatLanguageModel` /
   `ChatMemory` / tool orchestration.
 
-LangChain4j is intentionally not on the classpath. If FAQ retrieval later needs
-Java-side embedding/vector search, it will be added only behind the `faq` module.
+Only the FAQ module uses LangChain4j, for the local BGE Chinese embedding model. See [the retrieval drill](../../docs/evidence/README.md).
 
 ## Stack
 

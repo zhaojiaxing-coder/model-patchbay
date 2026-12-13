@@ -38,6 +38,9 @@ class ArchitectureTest {
             String[] parts = line.trim().split("\\s+");
             if (parts.length < 3 || !parts[0].startsWith(ROOT) || !parts[1].equals("->")) continue;
             String from = packageOf(parts[0]);
+            if (parts[2].startsWith("dev.langchain4j.") && !from.split("\\.")[0].equals("faq")) {
+                violations.add(line);
+            }
             if (parts[2].startsWith("org.apache.lucene.") && !from.equals("faq.search")) {
                 violations.add(line);
             }

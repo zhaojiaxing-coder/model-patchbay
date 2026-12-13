@@ -18,7 +18,19 @@ public class FaqService implements AutoCloseable {
     private final FaqRetriever baseline;
     private final FaqRetriever index;
 
-    public FaqService() {
+    private final Knowledge knowledge;
+
+    public FaqService() { this(Optional.empty()); }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public FaqService(java.util.Optional<Knowledge> configured) {
+        knowledge = configured.orElse(null);
+        var entries = corpus();
+        baseline = new KeywordFaqRetriever(entries);
+        index = new LuceneFaqIndex(entries);
+    }
+
+    static List<FaqEntry> corpus() {
         List<FaqEntry> entries;
         try (InputStream input = Objects.requireNonNull(
                 FaqService.class.getResourceAsStream("/faq/knowledge.tsv"), "FAQ corpus missing");
@@ -37,11 +49,14 @@ public class FaqService implements AutoCloseable {
         } catch (IOException exception) {
             throw new IllegalStateException("Cannot load FAQ corpus", exception);
         }
-        baseline = new KeywordFaqRetriever(entries);
-        index = new LuceneFaqIndex(entries);
+        return entries;
     }
 
     public List<FaqHit> search(String text, int limit) {
+        if (knowledge != null && limit > 0) {
+            var active = knowledge.search(text, Math.min(limit, 3));
+            if (active != null) return active;
+        }
         return index.search(text, limit);
     }
 

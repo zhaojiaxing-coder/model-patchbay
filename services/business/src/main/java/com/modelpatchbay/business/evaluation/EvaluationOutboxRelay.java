@@ -104,6 +104,12 @@ public class EvaluationOutboxRelay {
                 ch.queueBind(DEAD_QUEUE,DLX,"#");
                 ch.queueDeclare(TASK_QUEUE,true,false,false,Map.of("x-dead-letter-exchange",DLX));
                 ch.queueBind(TASK_QUEUE,EXCHANGE,"evaluation.#");
+                ch.exchangeDeclare("model-patchbay.kb.dlx","topic",true);
+                ch.queueDeclare("kb.dead.v1",true,false,false,null);
+                ch.queueBind("kb.dead.v1","model-patchbay.kb.dlx","#");
+                ch.queueDeclare("kb.tasks.v1",true,false,false,
+                        Map.of("x-dead-letter-exchange","model-patchbay.kb.dlx"));
+                ch.queueBind("kb.tasks.v1",EXCHANGE,"kb.build.requested");
             } catch (Exception ex) {
                 close();
                 throw ex;
@@ -115,7 +121,11 @@ public class EvaluationOutboxRelay {
             ch.addReturnListener(message -> returned.set(true));
             var props=new AMQP.BasicProperties.Builder().contentType("application/json")
                     .deliveryMode(2).messageId(event.id()).build();
-            String exchange="evaluation.dead".equals(event.routingKey()) ? DLX : EXCHANGE;
+            String exchange=switch(event.routingKey()) {
+                case "evaluation.dead" -> DLX;
+                case "kb.dead" -> "model-patchbay.kb.dlx";
+                default -> EXCHANGE;
+            };
             ch.basicPublish(exchange,event.routingKey(),true,props,event.payload());
             ch.waitForConfirmsOrDie(5000);
             if (returned.get()) throw new Unroutable();

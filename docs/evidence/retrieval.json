@@ -1,0 +1,854 @@
+{
+  "version": "642e8d16f638700de62ea0883e78feb73e9ac361e41df5e45b0ec59b383084f2",
+  "sha256": "dce4bd54a67aecd57b604dbf9225b3b141100e81d041c149be0735773f61206e",
+  "summary": [
+    {
+      "split": "dev",
+      "channel": "keyword",
+      "answerable": 15,
+      "unrelated": 5,
+      "recall_hit_mrr_reject": [
+        0.1667,
+        0.2,
+        0.2,
+        0.7333
+      ],
+      "false_hits": 1,
+      "p50_us": 29.0,
+      "p95_us": 46
+    },
+    {
+      "split": "dev",
+      "channel": "lucene",
+      "answerable": 15,
+      "unrelated": 5,
+      "recall_hit_mrr_reject": [
+        0.6,
+        0.6,
+        0.6,
+        0.4
+      ],
+      "false_hits": 0,
+      "p50_us": 277.0,
+      "p95_us": 386
+    },
+    {
+      "split": "dev",
+      "channel": "vector",
+      "answerable": 15,
+      "unrelated": 5,
+      "recall_hit_mrr_reject": [
+        0.4,
+        0.4,
+        0.4,
+        0.6
+      ],
+      "false_hits": 0,
+      "p50_us": 2857.0,
+      "p95_us": 3075
+    },
+    {
+      "split": "dev",
+      "channel": "hybrid",
+      "answerable": 15,
+      "unrelated": 5,
+      "recall_hit_mrr_reject": [
+        0.7333,
+        0.7333,
+        0.7333,
+        0.2667
+      ],
+      "false_hits": 0,
+      "p50_us": 3191.0,
+      "p95_us": 3475
+    },
+    {
+      "split": "holdout",
+      "channel": "keyword",
+      "answerable": 7,
+      "unrelated": 3,
+      "recall_hit_mrr_reject": [
+        0.4286,
+        0.4286,
+        0.4286,
+        0.5714
+      ],
+      "false_hits": 0,
+      "p50_us": 26.0,
+      "p95_us": 62
+    },
+    {
+      "split": "holdout",
+      "channel": "lucene",
+      "answerable": 7,
+      "unrelated": 3,
+      "recall_hit_mrr_reject": [
+        0.5714,
+        0.5714,
+        0.5714,
+        0.4286
+      ],
+      "false_hits": 0,
+      "p50_us": 214.5,
+      "p95_us": 1347
+    },
+    {
+      "split": "holdout",
+      "channel": "vector",
+      "answerable": 7,
+      "unrelated": 3,
+      "recall_hit_mrr_reject": [
+        0.4286,
+        0.4286,
+        0.4286,
+        0.5714
+      ],
+      "false_hits": 0,
+      "p50_us": 2828.5,
+      "p95_us": 2925
+    },
+    {
+      "split": "holdout",
+      "channel": "hybrid",
+      "answerable": 7,
+      "unrelated": 3,
+      "recall_hit_mrr_reject": [
+        0.8571,
+        0.8571,
+        0.8571,
+        0.1429
+      ],
+      "false_hits": 0,
+      "p50_us": 3058.0,
+      "p95_us": 4104
+    }
+  ],
+  "rows": [
+    {
+      "split": "dev",
+      "family": "refund_rule",
+      "query": "退款申请条件",
+      "gold": [
+        "refund-policy"
+      ],
+      "rankings": {
+        "keyword": [
+          "refund-timing"
+        ],
+        "lucene": [
+          "refund-policy",
+          "order-cancel"
+        ],
+        "vector": [
+          "refund-policy"
+        ],
+        "hybrid": [
+          "refund-policy",
+          "order-cancel"
+        ]
+      },
+      "micros": {
+        "lucene": 518,
+        "embedding": 1574,
+        "vector": 1270,
+        "fusion": 108,
+        "keyword": 46
+      }
+    },
+    {
+      "split": "dev",
+      "family": "refund_rule",
+      "query": "几天内能退货",
+      "gold": [
+        "refund-policy"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "refund-policy"
+        ],
+        "vector": [
+          "refund-policy"
+        ],
+        "hybrid": [
+          "refund-policy"
+        ]
+      },
+      "micros": {
+        "lucene": 299,
+        "embedding": 1502,
+        "vector": 1308,
+        "fusion": 34,
+        "keyword": 29
+      }
+    },
+    {
+      "split": "dev",
+      "family": "arrival",
+      "query": "钱退到卡上要几个工作日",
+      "gold": [
+        "refund-timing"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "refund-timing"
+        ],
+        "vector": [
+          "refund-timing"
+        ],
+        "hybrid": [
+          "refund-timing"
+        ]
+      },
+      "micros": {
+        "lucene": 382,
+        "embedding": 1658,
+        "vector": 1208,
+        "fusion": 31,
+        "keyword": 31
+      }
+    },
+    {
+      "split": "dev",
+      "family": "arrival",
+      "query": "退款什么时侯到帐",
+      "gold": [
+        "refund-timing"
+      ],
+      "rankings": {
+        "keyword": [
+          "refund-timing"
+        ],
+        "lucene": [],
+        "vector": [
+          "refund-timing"
+        ],
+        "hybrid": [
+          "refund-timing"
+        ]
+      },
+      "micros": {
+        "lucene": 311,
+        "embedding": 1649,
+        "vector": 1266,
+        "fusion": 28,
+        "keyword": 36
+      }
+    },
+    {
+      "split": "dev",
+      "family": "correction",
+      "query": "税号错了能重开吗",
+      "gold": [
+        "invoice-correction"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "invoice-correction"
+        ],
+        "vector": [],
+        "hybrid": [
+          "invoice-correction"
+        ]
+      },
+      "micros": {
+        "lucene": 386,
+        "embedding": 1572,
+        "vector": 1245,
+        "fusion": 33,
+        "keyword": 32
+      }
+    },
+    {
+      "split": "dev",
+      "family": "correction",
+      "query": "票据抬头写错",
+      "gold": [
+        "invoice-correction"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "invoice-correction"
+        ],
+        "vector": [],
+        "hybrid": [
+          "invoice-correction"
+        ]
+      },
+      "micros": {
+        "lucene": 352,
+        "embedding": 1529,
+        "vector": 1219,
+        "fusion": 28,
+        "keyword": 25
+      }
+    },
+    {
+      "split": "dev",
+      "family": "payment",
+      "query": "买一次为什么付了两次钱",
+      "gold": [
+        "payment-duplicate"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 162,
+        "embedding": 1630,
+        "vector": 1308,
+        "fusion": 22,
+        "keyword": 24
+      }
+    },
+    {
+      "split": "dev",
+      "family": "delivery",
+      "query": "包裹运到哪了",
+      "gold": [
+        "shipping-track"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 275,
+        "embedding": 1455,
+        "vector": 1276,
+        "fusion": 26,
+        "keyword": 28
+      }
+    },
+    {
+      "split": "dev",
+      "family": "address",
+      "query": "快递寄错地方了想换地址",
+      "gold": [
+        "shipping-address"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 279,
+        "embedding": 1659,
+        "vector": 1174,
+        "fusion": 20,
+        "keyword": 28
+      }
+    },
+    {
+      "split": "dev",
+      "family": "address",
+      "query": "修改收件人联系电话",
+      "gold": [
+        "shipping-address"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "shipping-address"
+        ],
+        "vector": [],
+        "hybrid": [
+          "shipping-address"
+        ]
+      },
+      "micros": {
+        "lucene": 379,
+        "embedding": 1625,
+        "vector": 1200,
+        "fusion": 33,
+        "keyword": 26
+      }
+    },
+    {
+      "split": "dev",
+      "family": "renew",
+      "query": "怎么停止下个月继续扣费",
+      "gold": [
+        "renew"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [
+          "renew"
+        ],
+        "hybrid": [
+          "renew"
+        ]
+      },
+      "micros": {
+        "lucene": 183,
+        "embedding": 1641,
+        "vector": 1231,
+        "fusion": 36,
+        "keyword": 26
+      }
+    },
+    {
+      "split": "dev",
+      "family": "renew",
+      "query": "苹果商店订阅在哪关",
+      "gold": [
+        "renew"
+      ],
+      "rankings": {
+        "keyword": [
+          "renew"
+        ],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 155,
+        "embedding": 1700,
+        "vector": 1989,
+        "fusion": 24,
+        "keyword": 29
+      }
+    },
+    {
+      "split": "dev",
+      "family": "password",
+      "query": "忘记登录密码",
+      "gold": [
+        "account-password"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "account-password"
+        ],
+        "vector": [],
+        "hybrid": [
+          "account-password"
+        ]
+      },
+      "micros": {
+        "lucene": 325,
+        "embedding": 1521,
+        "vector": 1339,
+        "fusion": 41,
+        "keyword": 41
+      }
+    },
+    {
+      "split": "dev",
+      "family": "password",
+      "query": "登录不上想找回口令",
+      "gold": [
+        "account-password"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "account-password"
+        ],
+        "vector": [],
+        "hybrid": [
+          "account-password"
+        ]
+      },
+      "micros": {
+        "lucene": 269,
+        "embedding": 1660,
+        "vector": 1296,
+        "fusion": 36,
+        "keyword": 30
+      }
+    },
+    {
+      "split": "dev",
+      "family": "invoice",
+      "query": "怎么开电子发票并下载",
+      "gold": [
+        "invoice",
+        "invoice-download"
+      ],
+      "rankings": {
+        "keyword": [
+          "invoice"
+        ],
+        "lucene": [
+          "invoice",
+          "invoice-download"
+        ],
+        "vector": [
+          "invoice",
+          "invoice-download"
+        ],
+        "hybrid": [
+          "invoice",
+          "invoice-download"
+        ]
+      },
+      "micros": {
+        "lucene": 361,
+        "embedding": 1741,
+        "vector": 1329,
+        "fusion": 44,
+        "keyword": 29
+      }
+    },
+    {
+      "split": "dev",
+      "family": "health",
+      "query": "体检报告多久出",
+      "gold": [],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 176,
+        "embedding": 1603,
+        "vector": 1227,
+        "fusion": 26,
+        "keyword": 35
+      }
+    },
+    {
+      "split": "dev",
+      "family": "price",
+      "query": "降价了能补差价吗",
+      "gold": [],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 124,
+        "embedding": 1547,
+        "vector": 1528,
+        "fusion": 23,
+        "keyword": 27
+      }
+    },
+    {
+      "split": "dev",
+      "family": "weather",
+      "query": "今天北京会下雨吗",
+      "gold": [],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 137,
+        "embedding": 1590,
+        "vector": 1213,
+        "fusion": 23,
+        "keyword": 30
+      }
+    },
+    {
+      "split": "dev",
+      "family": "near_policy",
+      "query": "退款后优惠券自动延期吗",
+      "gold": [],
+      "rankings": {
+        "keyword": [
+          "refund-timing"
+        ],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 259,
+        "embedding": 1698,
+        "vector": 1182,
+        "fusion": 21,
+        "keyword": 28
+      }
+    },
+    {
+      "split": "dev",
+      "family": "product",
+      "query": "型号 XQ-127 的电压是多少",
+      "gold": [],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 142,
+        "embedding": 1653,
+        "vector": 1201,
+        "fusion": 24,
+        "keyword": 48
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "hours",
+      "query": "人工客服周日上班不",
+      "gold": [
+        "service-hours"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "service-hours",
+          "account-password",
+          "account-phone"
+        ],
+        "vector": [],
+        "hybrid": [
+          "service-hours",
+          "account-password",
+          "account-phone"
+        ]
+      },
+      "micros": {
+        "lucene": 318,
+        "embedding": 1627,
+        "vector": 1269,
+        "fusion": 41,
+        "keyword": 22
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "hours",
+      "query": "营业时间",
+      "gold": [
+        "service-hours"
+      ],
+      "rankings": {
+        "keyword": [
+          "service-hours"
+        ],
+        "lucene": [
+          "service-hours",
+          "shipping-track",
+          "refund-timing"
+        ],
+        "vector": [],
+        "hybrid": [
+          "service-hours",
+          "shipping-track",
+          "refund-timing"
+        ]
+      },
+      "micros": {
+        "lucene": 1347,
+        "embedding": 1449,
+        "vector": 1267,
+        "fusion": 41,
+        "keyword": 23
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "phone",
+      "query": "旧手机号停机了怎样解绑",
+      "gold": [
+        "account-phone"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [
+          "account-phone"
+        ],
+        "hybrid": [
+          "account-phone"
+        ]
+      },
+      "micros": {
+        "lucene": 181,
+        "embedding": 1662,
+        "vector": 1177,
+        "fusion": 29,
+        "keyword": 31
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "phone",
+      "query": "换绑手机",
+      "gold": [
+        "account-phone"
+      ],
+      "rankings": {
+        "keyword": [
+          "account-phone"
+        ],
+        "lucene": [
+          "account-phone",
+          "account-password"
+        ],
+        "vector": [],
+        "hybrid": [
+          "account-phone",
+          "account-password"
+        ]
+      },
+      "micros": {
+        "lucene": 250,
+        "embedding": 1507,
+        "vector": 1012,
+        "fusion": 26,
+        "keyword": 25
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "cancel",
+      "query": "下单还没付钱，怎么撤单",
+      "gold": [
+        "order-cancel"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 153,
+        "embedding": 1649,
+        "vector": 1181,
+        "fusion": 31,
+        "keyword": 62
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "cancel",
+      "query": "订单号 AB123456 未付款可以取消吗",
+      "gold": [
+        "order-cancel"
+      ],
+      "rankings": {
+        "keyword": [],
+        "lucene": [
+          "order-cancel",
+          "payment-duplicate"
+        ],
+        "vector": [
+          "order-cancel"
+        ],
+        "hybrid": [
+          "order-cancel",
+          "payment-duplicate"
+        ]
+      },
+      "micros": {
+        "lucene": 372,
+        "embedding": 1739,
+        "vector": 1186,
+        "fusion": 36,
+        "keyword": 29
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "membership",
+      "query": "会员到期还能继续用福利吗",
+      "gold": [
+        "membership-expiry"
+      ],
+      "rankings": {
+        "keyword": [
+          "membership-expiry"
+        ],
+        "lucene": [],
+        "vector": [
+          "membership-expiry"
+        ],
+        "hybrid": [
+          "membership-expiry"
+        ]
+      },
+      "micros": {
+        "lucene": 189,
+        "embedding": 1666,
+        "vector": 1186,
+        "fusion": 26,
+        "keyword": 26
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "points",
+      "query": "积分可以折现到银行卡吗",
+      "gold": [],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 240,
+        "embedding": 1600,
+        "vector": 1227,
+        "fusion": 21,
+        "keyword": 27
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "logistics_insurance",
+      "query": "配送延误险能赔多少",
+      "gold": [],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 162,
+        "embedding": 1580,
+        "vector": 1186,
+        "fusion": 19,
+        "keyword": 24
+      }
+    },
+    {
+      "split": "holdout",
+      "family": "driver",
+      "query": "显卡驱动如何安装",
+      "gold": [],
+      "rankings": {
+        "keyword": [],
+        "lucene": [],
+        "vector": [],
+        "hybrid": []
+      },
+      "micros": {
+        "lucene": 130,
+        "embedding": 1543,
+        "vector": 1205,
+        "fusion": 17,
+        "keyword": 26
+      }
+    }
+  ]
+}
