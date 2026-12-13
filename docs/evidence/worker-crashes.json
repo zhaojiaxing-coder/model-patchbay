@@ -1,0 +1,38 @@
+{
+  "after_claim": {
+    "job": "a5e3dce3-e63c-4f6b-a319-a375b168b0f9",
+    "run": "b3692bfd-a284-4f06-9b26-0c5894af7105",
+    "claims": 2,
+    "turns": 42,
+    "attempts": 42,
+    "known_micros": 345,
+    "reserved_micros": 0
+  },
+  "before_progress": {
+    "job": "346bd3bf-e809-4dbf-8713-8e25e698f9c9",
+    "run": "aaa650e0-1209-4f6e-8606-1680fee1da89",
+    "claims": 2,
+    "turns": 42,
+    "attempts": 42,
+    "known_micros": 345,
+    "reserved_micros": 0
+  },
+  "after_progress": {
+    "job": "84ba4479-71b7-4bef-a2ea-f7570fcd2168",
+    "run": "022a1af9-a1d8-4830-96bf-bebfbdefee61",
+    "claims": 2,
+    "turns": 42,
+    "attempts": 42,
+    "known_micros": 345,
+    "reserved_micros": 0
+  },
+  "before_ack": {
+    "job": "cf68c27a-3601-40a4-a038-68fad735185f",
+    "run": "d769444e-c86b-47fe-b11e-802c5ab254cc",
+    "claims": 1,
+    "turns": 42,
+    "attempts": 42,
+    "known_micros": 345,
+    "reserved_micros": 0
+  }
+}
