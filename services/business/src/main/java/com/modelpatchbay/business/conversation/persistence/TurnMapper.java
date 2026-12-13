@@ -2,6 +2,8 @@ package com.modelpatchbay.business.conversation.persistence;
 
 import com.modelpatchbay.business.conversation.model.TurnEntity;
 import java.time.LocalDateTime;
+import java.util.List;
+
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -12,7 +14,7 @@ import org.apache.ibatis.annotations.Update;
 public interface TurnMapper {
 
     @Select("SELECT * FROM turns WHERE session_id = #{sessionId} AND status = 'COMPLETED' AND response_json IS NOT NULL")
-    java.util.List<TurnEntity> completedForSession(@Param("sessionId") String sessionId);
+    List<TurnEntity> completedForSession(@Param("sessionId") String sessionId);
 
     @Select("SELECT * FROM turns WHERE session_id = #{sessionId} AND turn_id = #{turnId}")
     TurnEntity find(

@@ -3,6 +3,7 @@ package com.modelpatchbay.business.conversation.web;
 import com.modelpatchbay.business.conversation.application.ChatTurnService;
 import com.modelpatchbay.business.conversation.application.SessionService;
 import com.modelpatchbay.business.conversation.application.StreamingSessionService;
+import com.modelpatchbay.business.conversation.contract.CreateSessionRequest;
 import com.modelpatchbay.business.conversation.contract.CreateSessionResponse;
 import com.modelpatchbay.business.conversation.contract.HandoffRequest;
 import com.modelpatchbay.business.conversation.contract.HandoffResponse;
@@ -39,8 +40,10 @@ public class SessionController {
     }
 
     @PostMapping
-    public ApiResponse<CreateSessionResponse> create() {
-        return ApiResponse.ok(sessionService.createSession());
+    public ApiResponse<CreateSessionResponse> create(
+            @RequestBody(required = false) CreateSessionRequest request
+    ) {
+        return ApiResponse.ok(sessionService.createSession(request));
     }
 
     @PostMapping("/{sessionId}/messages")

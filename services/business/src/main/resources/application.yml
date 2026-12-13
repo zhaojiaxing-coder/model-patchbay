@@ -48,6 +48,12 @@ springdoc:
     path: /swagger-ui.html
 
 management:
+  opentelemetry:
+    resource-attributes:
+      service.name: model-patchbay-business
+  tracing:
+    sampling:
+      probability: ${OTEL_TRACES_SAMPLER_ARG:0.1}
   endpoints:
     web:
       exposure:

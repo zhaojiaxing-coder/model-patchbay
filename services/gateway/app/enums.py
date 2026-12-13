@@ -24,6 +24,9 @@ class TraceStatus(StrEnum):
     UPSTREAM_ERROR = "upstream_error"
     MISSING_DONE = "missing_done"
     FALLBACK_UNAVAILABLE = "fallback_unavailable"
+    RATE_LIMITED = "provider_rate_limited"
+    CIRCUIT_OPEN = "provider_circuit_open"
+    PROVIDER_REJECTED = "provider_rejected"
 
 
 class AttemptStatus(StrEnum):

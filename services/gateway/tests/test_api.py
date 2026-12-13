@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from contextlib import closing
+
 from fastapi.testclient import TestClient
 
 from app.ledger import Ledger
 from app.ledger.money import to_micros
 from app.main import create_app
 from app.providers import FakeProvider, ProviderResult
+from app.resilience import OutboundDenied
 
 
 class CaptureProvider:
@@ -24,6 +27,17 @@ class CaptureProvider:
             completion_tokens=5,
             usage_source=self.usage_source,
         )
+
+
+class DeniedResilience:
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+    async def acquire(self, task, provider, model, *, workload):
+        raise OutboundDenied(self.code, 1500)
+
+    async def close(self):
+        return
 
 
 def make_client(ledger: Ledger, scope: str, *, cheap=None, strong=None) -> TestClient:
@@ -63,9 +77,7 @@ def test_chat_success_and_cost(ledger, scope):
 
 def test_ticket_extract_routes_strong(ledger, scope):
     client = make_client(ledger, scope)
-    response = client.post(
-        "/v1/chat/completions", json=payload(scope, task="ticket_extract")
-    )
+    response = client.post("/v1/chat/completions", json=payload(scope, task="ticket_extract"))
     assert response.status_code == 200
     assert response.json()["metadata"]["provider"] == "strong"
 
@@ -163,15 +175,16 @@ def test_unknown_scope_returns_404(ledger, scope):
 
 def test_startup_recovery_marks_reserved_unknown(ledger, scope):
     ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
-    ledger.reserve(
-        scope=scope,
-        request_id=f"{scope}:recover",
-        attempt_no=1,
-        provider="cheap",
-        model="fake-cheap",
-        amount_micros=to_micros("0.10"),
-        currency="CNY",
-    )
+    with closing(Ledger(ledger.database_url)) as owner:
+        owner.reserve(
+            scope=scope,
+            request_id=f"{scope}:recover",
+            attempt_no=1,
+            provider="cheap",
+            model="fake-cheap",
+            amount_micros=to_micros("0.10"),
+            currency="CNY",
+        )
 
     app = create_app(
         ledger=ledger,
@@ -180,11 +193,12 @@ def test_startup_recovery_marks_reserved_unknown(ledger, scope):
     with TestClient(app):
         pass
 
-    recovered = [
-        attempt for attempt in ledger.recover_open_attempts() if attempt.scope == scope
-    ]
+    recovered = [attempt for attempt in ledger.recover_open_attempts() if attempt.scope == scope]
     assert len(recovered) == 1
     assert recovered[0].status == "UNKNOWN"
+    with ledger.pool.connection() as conn:
+        conn.execute("DELETE FROM attempts WHERE scope=%s", (scope,))
+        conn.execute("DELETE FROM budgets WHERE scope=%s", (scope,))
 
 
 def test_failed_attempt_releases_key_and_allows_exactly_one_charged_retry(ledger, scope):
@@ -217,3 +231,58 @@ def test_failed_attempt_releases_key_and_allows_exactly_one_charged_retry(ledger
             conn.execute("DELETE FROM idempotency_keys WHERE scope = %s", (scope,))
             conn.execute("DELETE FROM attempts WHERE scope = %s", (scope,))
             conn.execute("DELETE FROM budgets WHERE scope = %s", (scope,))
+
+
+def test_prometheus_metrics_use_bounded_route_labels(ledger, scope):
+    client = make_client(ledger, scope)
+    assert client.post("/v1/chat/completions", json=payload(scope)).status_code == 200
+
+    metrics = client.get("/metrics")
+
+    assert metrics.status_code == 200
+    assert b'gateway_http_requests_total{route="chat_completions",status="200"}' in metrics.content
+    assert scope.encode() not in metrics.content
+
+
+def test_shared_rate_limit_releases_reservation_and_returns_retry_after(ledger, scope):
+    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
+    app = create_app(
+        ledger=ledger,
+        providers={"cheap": FakeProvider("cheap"), "strong": FakeProvider("strong")},
+        resilience=DeniedResilience("provider_rate_limited"),
+    )
+    with TestClient(app) as client:
+        response = client.post("/v1/chat/completions", json=payload(scope))
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "2"
+    assert ledger.balance(scope)["reserved"] == 0
+
+
+def test_all_provider_circuits_open_returns_503_without_reservation(ledger, scope):
+    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
+    app = create_app(
+        ledger=ledger,
+        providers={"cheap": FakeProvider("cheap"), "strong": FakeProvider("strong")},
+        resilience=DeniedResilience("provider_circuit_open"),
+    )
+    with TestClient(app) as client:
+        response = client.post("/v1/chat/completions", json=payload(scope))
+
+    assert response.status_code == 503
+    assert ledger.balance(scope)["reserved"] == 0
+
+
+def test_redis_unavailable_fails_closed_and_releases_reservation(ledger, scope, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_REDIS_URL", "redis://127.0.0.1:1/0")
+    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
+    app = create_app(
+        ledger=ledger,
+        providers={"cheap": FakeProvider("cheap"), "strong": FakeProvider("strong")},
+    )
+    with TestClient(app) as client:
+        response = client.post("/v1/chat/completions", json=payload(scope))
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "outbound_control_unavailable"
+    assert ledger.balance(scope)["reserved"] == 0

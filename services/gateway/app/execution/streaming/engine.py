@@ -9,12 +9,20 @@ from uuid import uuid4
 from app.enums import Tier, TraceStatus, UsageSource
 from app.execution.streaming.frames import StreamFrames
 from app.execution.streaming.io import StreamIO
-from app.ledger import Ledger, LedgerError
+from app.ledger import Ledger
 from app.providers import Provider, ProviderError, StreamEvent
+from app.resilience import (
+    LocalResilience,
+    OutboundControlUnavailable,
+    OutboundDenied,
+    Permit,
+    Resilience,
+)
 from app.routing.attempts import AttemptPlan, AttemptPlanner
 from app.routing.pricing import cost_micros
 from app.routing.router import ModelConfig
 from app.schemas import ChatRequest
+from app.telemetry import PROVIDER_CALLS, tracer
 
 
 class StreamingChat:
@@ -39,6 +47,7 @@ class StreamingChat:
         max_output_tokens: int,
         currency: str,
         force_tier: str | None = None,
+        resilience: Resilience | None = None,
     ) -> None:
         self.ledger = ledger
         self.planner = AttemptPlanner(providers, catalog, task, request.messages, max_output_tokens)
@@ -49,6 +58,8 @@ class StreamingChat:
         self.max_output_tokens = max_output_tokens
         self.currency = currency
         self.force_tier = force_tier if force_tier in (Tier.CHEAP, Tier.STRONG) else None
+        self.resilience = resilience or LocalResilience()
+        self.permit: Permit | None = None
 
         self.request_id = f"req_{uuid4().hex}"
         self.frames = StreamFrames(self.request_id)
@@ -75,7 +86,16 @@ class StreamingChat:
         self.primary = self.planner.primary(self.force_tier)
         self.current = self.primary
         self.route_reason = self.primary.route.reason
-        await self._reserve(self.primary)
+        try:
+            await self._reserve_and_acquire(self.primary)
+        except OutboundDenied as denied:
+            if denied.code != "provider_circuit_open":
+                raise
+            fallback = self.planner.fallback()
+            self.current = fallback
+            self.fallback_used = True
+            self.route_reason = f"{self.primary.route.reason}; fallback={fallback.route.reason}"
+            await self._reserve_and_acquire(fallback)
 
     async def events(self) -> AsyncIterator[str]:
         assert self.current is not None
@@ -85,17 +105,16 @@ class StreamingChat:
                 plan = self.current
                 assert plan is not None
                 try:
-                    async for event in plan.provider.stream(
-                        self.request.messages,
-                        plan.route.model,
-                        max_tokens=self.max_output_tokens,
-                    ):
+                    async for event in self._provider_stream(plan):
                         if event.kind == "delta":
                             if event.visible:
                                 self.state = "COMMITTED"
                             yield self.frames.delta(event)
                         elif event.kind == "done":
                             await self._finish(plan, event)
+                            PROVIDER_CALLS.labels(plan.route.provider, plan.route.model,
+                                                  "incomplete" if event.incomplete else "ok").inc()
+                            await self._finish_permit(True)
                             if not self.terminal_sent:
                                 self.terminal_sent = True
                                 yield self.frames.done(
@@ -117,6 +136,10 @@ class StreamingChat:
                         yield self.frames.done_incomplete("missing_done", self.fallback_used)
                     return
                 except ProviderError as exc:
+                    PROVIDER_CALLS.labels(
+                        plan.route.provider, plan.route.model, "provider_error"
+                    ).inc()
+                    await self._finish_permit(False)
                     if self.state == "PRE_CONTENT" and not self.fallback_used:
                         self.fallback_used = True
                         await self._release(plan)
@@ -126,13 +149,17 @@ class StreamingChat:
                             f"{self.primary.route.reason}; fallback={fallback.route.reason}"
                         )
                         try:
-                            await self._reserve(fallback)
-                        except LedgerError as reserve_exc:
+                            await self._reserve_and_acquire(fallback)
+                        except Exception as reserve_exc:
+                            if isinstance(reserve_exc, OutboundControlUnavailable):
+                                reason = "outbound_control_unavailable"
+                            else:
+                                reason = "fallback_unavailable"
                             await self._trace(fallback, "fallback_unavailable", 0, incomplete=True)
                             self.closed = True
                             if not self.terminal_sent:
                                 self.terminal_sent = True
-                                yield self.frames.error("fallback_unavailable", str(reserve_exc))
+                                yield self.frames.error(reason, reason)
                                 yield self.frames.done_incomplete(
                                     "fallback_unavailable", self.fallback_used
                                 )
@@ -146,12 +173,14 @@ class StreamingChat:
                         yield self.frames.done_incomplete("upstream_error", self.fallback_used)
                     return
                 except (asyncio.CancelledError, GeneratorExit):
+                    await self._finish_permit(None)
                     await self._cancel(plan)
                     raise
         except Exception as exc:
             # Adapter or ledger raised something unexpected. Keep the stream
             # contract: cleanup once, then exactly one error + done pair.
             target = self.current or plan
+            await self._finish_permit(None)
             if not self.closed:
                 await self._start_cleanup(target, status=TraceStatus.INTERNAL_ERROR)
             if not self.terminal_sent:
@@ -164,11 +193,49 @@ class StreamingChat:
 
     # -- ledger ---------------------------------------------------------
 
+    async def _provider_stream(self, plan: AttemptPlan) -> AsyncIterator[StreamEvent]:
+        with tracer().start_as_current_span("gateway.provider.stream", attributes={
+            "provider.name": plan.route.provider, "provider.model": plan.route.model,
+            "provider.attempt": plan.attempt_no,
+        }):
+            async for event in plan.provider.stream(
+                self.request.messages, plan.route.model, max_tokens=self.max_output_tokens
+            ):
+                yield event
+
     async def _reserve(self, plan: AttemptPlan) -> None:
         await self.io.run(
             self.ledger.reserve,
             **plan.reservation(self.scope, self.request_id, self.currency),
         )
+
+    async def _reserve_and_acquire(self, plan: AttemptPlan) -> None:
+        await self._reserve(plan)
+        workload = "evaluation" if self.scope.startswith("eval_") else "interactive"
+        try:
+            self.permit = await self.resilience.acquire(
+                self.task, plan.route.provider, plan.route.model, workload=workload
+            )
+        except OutboundDenied:
+            await self.io.run(self.ledger.release, request_id=self.request_id,
+                attempt_no=plan.attempt_no,
+                trace=self._trace_kwargs(plan, "provider_rejected", 0, incomplete=True))
+            raise
+        except Exception as unavailable:
+            await self.io.run(self.ledger.release, request_id=self.request_id,
+                attempt_no=plan.attempt_no,
+                trace=self._trace_kwargs(plan, "outbound_control_unavailable", 0, incomplete=True))
+            raise OutboundControlUnavailable from unavailable
+
+    async def _finish_permit(self, success: bool | None) -> None:
+        permit, self.permit = self.permit, None
+        if permit is None:
+            return
+        try:
+            await permit.finish(success)
+        except Exception:
+            # Provider usage must still be settled when Redis is unavailable.
+            pass
 
     async def _release(self, plan: AttemptPlan) -> None:
         await self.io.run(

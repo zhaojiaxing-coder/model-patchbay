@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from uuid import uuid4
 
 import httpx
 from starlette.concurrency import run_in_threadpool
 
+from app.config import settings
 from app.ledger import Ledger
 from app.ledger.money import to_micros
 
+from .identity import digest, input_hash, run_id_or_new, validate_samples
 from .policy import PolicyDecision, RulePolicy
 from .schema import Action, Conversation
 
@@ -63,15 +65,23 @@ class EvalRunner:
         ledger: Ledger,
         policy: RulePolicy,
         profile: str = "rule",
+        run_id: str | None = None,
         budget: str = "1.00",
         max_output_tokens: int = 128,
+        before_turn: Callable[[], Awaitable[None]] | None = None,
+        on_turn: Callable[[Conversation, TurnResult], Awaitable[None]] | None = None,
+        trace_headers: dict[str, str] | None = None,
     ) -> None:
+        self.run_id = run_id_or_new(run_id)
         self.app = app
         self.ledger = ledger
         self.policy = policy
         self.profile = profile
         self.budget_micros = to_micros(budget)
         self.max_output_tokens = max_output_tokens
+        self.before_turn = before_turn
+        self.on_turn = on_turn
+        self.trace_headers = trace_headers or {}
 
     def _forced_tier(self, decision: PolicyDecision) -> str | None:
         if self.profile == "all_cheap":
@@ -81,24 +91,50 @@ class EvalRunner:
         return decision.force_tier
 
     async def run(self, conversations: list[Conversation]) -> list[ConversationResult]:
+        validate_samples(conversations)
+        providers = {
+            tier: (
+                type(provider).__name__,
+                getattr(provider, "base_url", None),
+                self.app.state.catalog[tier].model,
+            )
+            for tier, provider in self.app.state.providers.items()
+        }
         results: list[ConversationResult] = []
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self.app),
             base_url="http://eval",
             timeout=30.0,
+            headers=self.trace_headers,
         ) as client:
             for conversation in conversations:
-                scope = f"eval_{conversation.conversation_id}_{uuid4().hex[:8]}"
+                scope = "eval_" + digest("gateway", self.run_id, conversation.conversation_id)
+                fingerprint = input_hash(
+                    conversation,
+                    profile=self.profile,
+                    policy=self.policy.name,
+                    providers=providers,
+                    budget=self.budget_micros,
+                    max_output_tokens=self.max_output_tokens,
+                    prompt=settings.default_prompt_version,
+                    currency=settings.currency,
+                )
                 await run_in_threadpool(
-                    self.ledger.ensure_budget, scope, self.budget_micros, "CNY"
+                    self.ledger.ensure_budget,
+                    scope,
+                    self.budget_micros,
+                    settings.currency,
+                    eval_input_hash=fingerprint,
                 )
                 history: list[dict] = []
                 turn_results: list[TurnResult] = []
                 session_id = scope
                 for turn in conversation.user_turns:
+                    if self.before_turn:
+                        await self.before_turn()
                     decision = self.policy.decide(turn.text, history)
                     force_tier = self._forced_tier(decision)
-                    idempotency_key = f"{conversation.conversation_id}:{turn.turn_id}"
+                    idempotency_key = digest(scope, turn.turn_id)
                     messages = history + [{"role": "user", "content": turn.text}]
                     metadata = {
                         "task": decision.task,
@@ -118,31 +154,29 @@ class EvalRunner:
                     }
                     response = await client.post("/v1/chat/completions", json=body)
                     if response.status_code != 200:
-                        turn_results.append(
-                            TurnResult(
+                        failed_turn = TurnResult(
                                 turn_id=turn.turn_id,
                                 text=turn.text,
                                 expected_action=turn.expected_action,
                                 predicted_action=Action.UNRESOLVED,
                                 task=decision.task,
                                 response="",
-                                request_id=None,
+                                request_id=response.headers.get("X-Request-ID"),
                                 cost=0.0,
                                 latency_ms=0,
                                 answer_hit=None,
                                 trace_status=None,
                                 session_id=session_id,
                                 idempotency_key=idempotency_key,
-                                error=f"http_{response.status_code}: {response.text[:200]}",
+                                error=("reconciliation_required" if response.status_code == 409
+                                    and response.json().get("detail") == "reconciliation_required"
+                                    else f"http_{response.status_code}"),
                             )
-                        )
-                        history.extend(
-                            [
-                                {"role": "user", "content": turn.text},
-                                {"role": "assistant", "content": "[error]"},
-                            ]
-                        )
-                        continue
+                        turn_results.append(failed_turn)
+                        if self.on_turn:
+                            await self.on_turn(conversation, failed_turn)
+                        # Later keys must not commit a history containing a failed turn.
+                        break
 
                     data = response.json()
                     content = data["choices"][0]["message"]["content"]
@@ -173,6 +207,8 @@ class EvalRunner:
                             idempotency_key=idempotency_key,
                         )
                     )
+                    if self.on_turn:
+                        await self.on_turn(conversation, turn_results[-1])
                     history.extend(
                         [
                             {"role": "user", "content": turn.text},
@@ -181,9 +217,7 @@ class EvalRunner:
                     )
 
                 predicted_label = (
-                    turn_results[-1].predicted_action
-                    if turn_results
-                    else Action.UNRESOLVED
+                    turn_results[-1].predicted_action if turn_results else Action.UNRESOLVED
                 )
                 results.append(
                     ConversationResult(

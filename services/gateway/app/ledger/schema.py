@@ -62,5 +62,7 @@ SCHEMA = [
     )
     """,
     "ALTER TABLE attempts ADD COLUMN IF NOT EXISTS overage_micros BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE budgets ADD COLUMN IF NOT EXISTS eval_input_hash TEXT",
+    "ALTER TABLE attempts ADD COLUMN IF NOT EXISTS owner_id BIGINT",
     "CREATE INDEX IF NOT EXISTS idx_attempts_status ON attempts(status)",
 ]

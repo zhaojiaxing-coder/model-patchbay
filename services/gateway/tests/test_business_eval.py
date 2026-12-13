@@ -147,3 +147,60 @@ def test_strict_gate_checks_intermediate_actions_evidence_fields_and_unknown_cos
     assert business_metrics([result])["regression_failed"]
     first.ticket_fields = result.expected_fields
     assert not business_metrics([result])["regression_failed"]
+
+
+async def test_business_resume_after_commit_reads_historical_turns_without_new_session():
+    """Roadmap 1: the latest session can already be WAITING_HUMAN on replay of turn 1."""
+    sample = load_conversations(Path("eval/datasets/business"), None)[1]
+    assert len(sample.user_turns) == 2
+    sessions = []
+    keys = {}
+    saved = {}
+
+    def handler(req):
+        if req.url.path == "/api/sessions":
+            sessions.append(json.loads(req.content))
+            data = {"sessionId": "s"}
+        elif req.url.path.endswith("/messages"):
+            body = json.loads(req.content)
+            n = body["turnId"]
+            assert keys.setdefault(n, body["idempotencyKey"]) == body["idempotencyKey"]
+            data = dict(
+                sessionId="s",
+                turnId=n,
+                businessTraceId=str(n),
+                reply="ok",
+                action="CLARIFY" if n == 1 else "HANDOFF",
+                sessionStatus="WAITING_USER" if n == 1 else "WAITING_HUMAN",
+                ticketId=None,
+                sources=[],
+                gatewayRequestId=None,
+                ticketCount=0,
+                handoffState="none" if n == 1 else "REQUESTED",
+            )
+            saved[n] = data
+            if n == 2 and len(sessions) == 1:
+                raise httpx.ReadTimeout("lost final reply")
+        elif "/turns/" in req.url.path:
+            data = {"status": "COMPLETED", "response": saved[int(req.url.path[-1])]}
+        else:
+            latest = saved[len(saved)]
+            data = dict(
+                sessionId="s",
+                status=latest["sessionStatus"],
+                ticketCount=0,
+                handoffState=latest["handoffState"],
+                messages=[dict(turnId=n, role="assistant") for n in saved],
+            )
+        return httpx.Response(200, json={"success": True, "data": data})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://test"
+    ) as client:
+        (failed,) = await BusinessRunner(client, run_id="task").run([sample])
+        assert failed.turns[-1].error == "ReadTimeout"
+        (resumed,) = await BusinessRunner(client, run_id="task").run([sample])
+        assert sessions[0] == sessions[1] and set(sessions[0]) == {"idempotencyKey", "inputHash"}
+        assert len(set(keys.values())) == 2
+        assert not business_metrics([resumed])["regression_failed"]
+        assert [t.handoff_state for t in resumed.turns] == ["none", "REQUESTED"]

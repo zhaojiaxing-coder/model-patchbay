@@ -46,35 +46,23 @@ def score(results: list[ConversationResult]) -> dict:
         }
 
     escalation = [r for r in results if r.expected_label.value in ESCALATION]
-    missed = [
-        r for r in escalation if r.predicted_label.value not in ESCALATION
-    ]
+    missed = [r for r in escalation if r.predicted_label.value not in ESCALATION]
     resolvable = [r for r in results if r.expected_label.value in RESOLVABLE]
-    false_escalation = [
-        r for r in resolvable if r.predicted_label.value in ESCALATION
-    ]
+    false_escalation = [r for r in resolvable if r.predicted_label.value in ESCALATION]
 
-    ticket_expected = [
-        r for r in results if r.expected_label == Action.DRAFT_TICKET
-    ]
-    ticket_missed = [
-        r for r in ticket_expected if r.predicted_label != Action.DRAFT_TICKET
-    ]
+    ticket_expected = [r for r in results if r.expected_label == Action.DRAFT_TICKET]
+    ticket_missed = [r for r in ticket_expected if r.predicted_label != Action.DRAFT_TICKET]
     ticket_false = [
         r
         for r in results
-        if r.expected_label != Action.DRAFT_TICKET
-        and r.predicted_label == Action.DRAFT_TICKET
+        if r.expected_label != Action.DRAFT_TICKET and r.predicted_label == Action.DRAFT_TICKET
     ]
     handoff_expected = [r for r in results if r.expected_label == Action.HANDOFF]
-    handoff_missed = [
-        r for r in handoff_expected if r.predicted_label != Action.HANDOFF
-    ]
+    handoff_missed = [r for r in handoff_expected if r.predicted_label != Action.HANDOFF]
     handoff_false = [
         r
         for r in results
-        if r.expected_label != Action.HANDOFF
-        and r.predicted_label == Action.HANDOFF
+        if r.expected_label != Action.HANDOFF and r.predicted_label == Action.HANDOFF
     ]
 
     turns = [turn for result in results for turn in result.turns]
@@ -103,9 +91,7 @@ def score(results: list[ConversationResult]) -> dict:
         "missed_escalation": len(missed),
         "missed_escalation_rate": len(missed) / len(escalation) if escalation else 0.0,
         "false_escalation": len(false_escalation),
-        "false_escalation_rate": (
-            len(false_escalation) / len(resolvable) if resolvable else 0.0
-        ),
+        "false_escalation_rate": (len(false_escalation) / len(resolvable) if resolvable else 0.0),
         "ticket_missed": len(ticket_missed),
         "ticket_missed_rate": (
             len(ticket_missed) / len(ticket_expected) if ticket_expected else 0.0
@@ -118,17 +104,13 @@ def score(results: list[ConversationResult]) -> dict:
         "handoff_false": len(handoff_false),
         "cost_total": sum(result.total_cost for result in results),
         "cost_avg": (
-            sum(result.total_cost for result in results) / len(results)
-            if results
-            else 0.0
+            sum(result.total_cost for result in results) / len(results) if results else 0.0
         ),
         "latency_p95_ms": _p95([turn.latency_ms for turn in turns]),
         "answer_support": len(answer_turns),
         "answer_hit_rate": len(answer_hits) / len(answer_turns) if answer_turns else 0.0,
         "source_counts": dict(Counter(result.source for result in results)),
-        "label_source_counts": dict(
-            Counter(result.label_source for result in results)
-        ),
+        "label_source_counts": dict(Counter(result.label_source for result in results)),
         "failed_samples": [
             {
                 "conversation_id": result.conversation_id,
@@ -158,6 +140,14 @@ def report_markdown(
     provider_mode: str = "unknown",
 ) -> str:
     lines = ["# M3 Evaluation Report", ""]
+    if "run_id" in metrics:
+        lines.extend(
+            [
+                f"- Run ID `{metrics['run_id']}`",
+                f"- Execution errors {len(metrics['execution_errors'])}",
+                "",
+            ]
+        )
     if provider_mode == "fake":
         lines.extend(
             [
@@ -180,19 +170,11 @@ def report_markdown(
                 f"- False escalation: {metrics['false_escalation']} "
                 f"({metrics['false_escalation_rate']:.3f})"
             ),
-            (
-                f"- Ticket missed / false: {metrics['ticket_missed']} / "
-                f"{metrics['ticket_false']}"
-            ),
-            (
-                f"- Handoff missed / false: {metrics['handoff_missed']} / "
-                f"{metrics['handoff_false']}"
-            ),
-            f"- Cost total / avg: {metrics['cost_total']:.6f} / "
-            f"{metrics['cost_avg']:.6f}",
+            (f"- Ticket missed / false: {metrics['ticket_missed']} / {metrics['ticket_false']}"),
+            (f"- Handoff missed / false: {metrics['handoff_missed']} / {metrics['handoff_false']}"),
+            f"- Cost total / avg: {metrics['cost_total']:.6f} / {metrics['cost_avg']:.6f}",
             f"- Latency P95: {metrics['latency_p95_ms']} ms",
-            f"- Answer hit rate: {metrics['answer_hit_rate']:.3f} "
-            f"(n={metrics['answer_support']})",
+            f"- Answer hit rate: {metrics['answer_hit_rate']:.3f} (n={metrics['answer_support']})",
             "",
             "## Per-action",
             "",
@@ -239,8 +221,7 @@ def report_markdown(
         )
         for turn in sample["turns"]:
             lines.append(
-                f"  - {turn['text'][:80]} -> {turn['predicted']} "
-                f"(expected {turn['expected']})"
+                f"  - {turn['text'][:80]} -> {turn['predicted']} (expected {turn['expected']})"
             )
             if turn["error"]:
                 lines.append(f"    - error: {turn['error']}")

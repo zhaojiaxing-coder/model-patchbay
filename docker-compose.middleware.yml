@@ -1,0 +1,125 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    environment:
+      POSTGRES_USER: patchbay
+      POSTGRES_PASSWORD: ${EVAL_PASSWORD:?set EVAL_PASSWORD}
+      POSTGRES_DB: model_patchbay_business
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - middleware-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patchbay -d model_patchbay_business"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  rabbitmq:
+    hostname: patchbay-rabbit
+    image: ${RABBITMQ_IMAGE:-rabbitmq:4-management-alpine}
+    environment:
+      RABBITMQ_DEFAULT_USER: patchbay
+      RABBITMQ_DEFAULT_PASS: ${EVAL_PASSWORD:?set EVAL_PASSWORD}
+      RABBITMQ_DEFAULT_VHOST: patchbay
+    ports:
+      - "127.0.0.1:5673:5672"
+      - "127.0.0.1:15673:15672"
+    volumes:
+      - middleware-rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    profiles: [full]
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${EVAL_PASSWORD:?set EVAL_PASSWORD}"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - middleware-redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    environment:
+      REDISCLI_AUTH: ${EVAL_PASSWORD:?set EVAL_PASSWORD}
+
+  vector-db:
+    profiles: [full]
+    image: ${PGVECTOR_IMAGE:-pgvector/pgvector:pg16}
+    environment:
+      POSTGRES_USER: patchbay
+      POSTGRES_PASSWORD: ${EVAL_PASSWORD:?set EVAL_PASSWORD}
+      POSTGRES_DB: model_patchbay_vectors
+    ports:
+      - "127.0.0.1:55434:5432"
+    volumes:
+      - middleware-vectors:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patchbay -d model_patchbay_vectors"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  otel-collector:
+    profiles: [full]
+    image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.120.0}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8889:8889"
+    depends_on:
+      - tempo
+
+  prometheus:
+    profiles: [full]
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.2.1}
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - middleware-prometheus:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  tempo:
+    profiles: [full]
+    image: ${TEMPO_IMAGE:-grafana/tempo:2.7.2}
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+      - middleware-tempo:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+
+  grafana:
+    profiles: [full]
+    image: ${GRAFANA_IMAGE:-grafana/grafana:11.6.0}
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${EVAL_PASSWORD:?set EVAL_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - middleware-grafana:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+      - tempo
+
+volumes:
+  middleware-postgres:
+  middleware-rabbitmq:
+  middleware-redis:
+  middleware-vectors:
+  middleware-prometheus:
+  middleware-tempo:
+  middleware-grafana:

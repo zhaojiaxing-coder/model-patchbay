@@ -575,6 +575,42 @@ class GuardrailRecoveryTest {
         assertThat(requests).isEmpty();
     }
 
+    // Roadmap 1: concurrent delivery and a lost create response must converge.
+    @Test
+    void evaluationSessionIsStableAcrossConcurrentRetries() throws Exception {
+        String key = RequestHash.sha256(session);
+        var input = Map.<String, Object>of("idempotencyKey", key, "inputHash", "a".repeat(64));
+        var barrier = new CyclicBarrier(2);
+        java.util.concurrent.Callable<String> create = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            var result = post("", input);
+            assertThat(result.statusCode()).isEqualTo(200);
+            return json.readTree(result.body()).at("/data/sessionId").asString();
+        };
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var first = workers.submit(create);
+            var second = workers.submit(create);
+            String id = first.get();
+            try {
+                assertThat(second.get()).isEqualTo(id);
+                assertThat(id).isNotEqualTo(session);
+                var turn = Map.<String, Object>of("turnId", 1, "content", SAFE_FAQ, "idempotencyKey", key);
+                var response = post("/" + id + "/messages", turn);
+                assertThat(response.statusCode()).isEqualTo(200);
+                assertThat(json.readTree(post("", input).body()).at("/data/sessionId").asString()).isEqualTo(id);
+                assertThat(post("/" + id + "/messages", turn).body()).isEqualTo(response.body());
+                assertThat(requests).hasSize(1);
+                assertThat(post("", Map.of("idempotencyKey", key, "inputHash", "b".repeat(64)))
+                        .statusCode()).isEqualTo(409);
+                assertThat(post("", Map.of("idempotencyKey", key)).statusCode()).isEqualTo(400);
+            } finally {
+                jdbc.update("DELETE FROM messages WHERE session_id=?", id);
+                jdbc.update("DELETE FROM turns WHERE session_id=?", id);
+                jdbc.update("DELETE FROM sessions WHERE id IN (?, ?)", id, second.get());
+            }
+        }
+    }
+
     private String gatewayKey(String body) {
         return json.readTree(body).at("/metadata/idempotency_key").asString();
     }

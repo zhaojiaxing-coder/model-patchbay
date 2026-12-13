@@ -12,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -44,6 +45,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(GatewayException.class)
     public ResponseEntity<ApiResponse<Void>> handleGateway(GatewayException exception) {
+        if ("reconciliation_required".equals(exception.getCode())) {
+            return ResponseEntity.status(409).header(GatewayException.REQUEST_ID_HEADER,exception.getRequestId())
+                    .body(ApiResponse.error(exception.getCode(),exception.getMessage()));
+        }
         if (exception.isPaymentCard()) {
             var response = ResponseEntity.status(422);
             if (exception.getRequestId() != null) {
@@ -53,12 +58,21 @@ public class GlobalExceptionHandler {
         }
         HttpStatus status = switch (exception.getStatusCode()) {
             case 400 -> HttpStatus.BAD_REQUEST;
+            case 402 -> HttpStatus.PAYMENT_REQUIRED;
+            case 409 -> HttpStatus.CONFLICT;
             case 404 -> HttpStatus.NOT_FOUND;
             case 504 -> HttpStatus.GATEWAY_TIMEOUT;
             default -> HttpStatus.BAD_GATEWAY;
         };
         return ResponseEntity.status(status)
                 .body(ApiResponse.error(exception.getCode(), exception.getMessage()));
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ApiResponse<Void>> handleStatus(ResponseStatusException exception) {
+        HttpStatus status = HttpStatus.valueOf(exception.getStatusCode().value());
+        String code = status == HttpStatus.CONFLICT ? "CONFLICT" : status == HttpStatus.NOT_FOUND ? "NOT_FOUND" : "REQUEST_ERROR";
+        return ResponseEntity.status(status).body(ApiResponse.error(code, exception.getReason()));
     }
 
     @ExceptionHandler(Exception.class)

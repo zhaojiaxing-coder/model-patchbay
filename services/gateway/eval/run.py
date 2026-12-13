@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+from contextlib import closing
 from pathlib import Path
 
 from app.config import settings
@@ -10,6 +11,7 @@ from app.ledger import Ledger
 from app.main import build_providers, create_app
 from app.providers import FakeProvider
 
+from .identity import run_id_or_new
 from .policy import build_policy
 from .runner import EvalRunner
 from .schema import Conversation
@@ -37,30 +39,44 @@ async def run(args: argparse.Namespace) -> None:
     if args.limit is not None:
         conversations = conversations[: args.limit]
 
-    ledger = Ledger(settings.database_url)
-    providers = build_providers()
-    provider_mode = (
-        "fake"
-        if providers and all(isinstance(item, FakeProvider) for item in providers.values())
-        else "real"
-    )
-    app = create_app(ledger=ledger, providers=providers, eval_mode=True)
-    policy = build_policy("multi_signal" if args.profile == "multi_signal" else "rule")
-    runner = EvalRunner(
-        app=app,
-        ledger=ledger,
-        policy=policy,
-        profile=args.profile,
-        budget=args.budget,
-        max_output_tokens=args.max_output_tokens,
-    )
-    try:
+    run_id = run_id_or_new(args.run_id)
+    print(f"run_id={run_id}", flush=True)
+    with closing(Ledger(settings.database_url)) as ledger:
+        providers = build_providers()
+        provider_mode = (
+            "fake"
+            if providers and all(isinstance(item, FakeProvider) for item in providers.values())
+            else "real"
+        )
+        app = create_app(ledger=ledger, providers=providers, eval_mode=True)
+        policy = build_policy("multi_signal" if args.profile == "multi_signal" else "rule")
+        runner = EvalRunner(
+            app=app,
+            ledger=ledger,
+            policy=policy,
+            profile=args.profile,
+            run_id=run_id,
+            budget=args.budget,
+            max_output_tokens=args.max_output_tokens,
+        )
+        await asyncio.to_thread(ledger.recover_unstarted_claims)
+        await asyncio.to_thread(ledger.recover_orphans)
         results = await runner.run(conversations)
-    finally:
-        ledger.close()
 
     metrics = score(results)
     metrics["provider_mode"] = provider_mode
+    metrics["run_id"] = run_id
+    metrics["execution_errors"] = [
+        dict(
+            conversation_id=r.conversation_id,
+            turn_id=t.turn_id,
+            request_id=t.request_id,
+            error=t.error,
+        )
+        for r in results
+        for t in r.turns
+        if t.error
+    ]
     report = report_markdown(metrics, results, provider_mode=provider_mode)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -76,6 +92,8 @@ async def run(args: argparse.Namespace) -> None:
     print(report)
     print(f"report: {output}")
     print(f"metrics: {metrics_output}")
+    if metrics["execution_errors"]:
+        raise SystemExit(1)
 
 
 def main() -> None:
@@ -92,6 +110,7 @@ def main() -> None:
     )
     parser.add_argument("--split", default=None, choices=[None, "dev", "holdout"])
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--run-id", help="resume this evaluation, default creates a new run")
     parser.add_argument("--budget", default="1.00")
     parser.add_argument("--max-output-tokens", type=int, default=128)
     parser.add_argument(

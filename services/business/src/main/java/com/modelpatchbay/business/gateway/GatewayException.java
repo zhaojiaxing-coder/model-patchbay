@@ -28,6 +28,16 @@ public class GatewayException extends RuntimeException {
     public static GatewayException httpError(
             int status, String body, String requestId, ObjectMapper mapper, Throwable cause
     ) {
+        if (status == 409) {
+            try {
+                if ("reconciliation_required".equals(mapper.readTree(body).path("detail").asString(null))
+                        && requestId != null && requestId.matches("[A-Za-z0-9._:-]{1,128}")) {
+                    return new GatewayException(409,"reconciliation_required","pending reconciliation",null,requestId);
+                }
+            } catch (JacksonException ignored) {
+                // Unknown conflicts remain retryable.
+            }
+        }
         if (status == 422) {
             try {
                 if (PAYMENT_CARD.equals(mapper.readTree(body).path("detail").asString(null))) {

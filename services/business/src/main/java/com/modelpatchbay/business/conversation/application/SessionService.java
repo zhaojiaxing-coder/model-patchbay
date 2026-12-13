@@ -1,6 +1,7 @@
 package com.modelpatchbay.business.conversation.application;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.modelpatchbay.business.conversation.contract.CreateSessionRequest;
 import com.modelpatchbay.business.conversation.contract.CreateSessionResponse;
 import com.modelpatchbay.business.conversation.contract.MessageView;
 import com.modelpatchbay.business.conversation.contract.SessionView;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class SessionService {
@@ -49,7 +51,24 @@ public class SessionService {
         this.turnService = turnService;
     }
 
-    public CreateSessionResponse createSession() {
+    @Transactional
+    public CreateSessionResponse createSession(CreateSessionRequest request) {
+        if (request != null && (request.idempotencyKey() != null || request.inputHash() != null)) {
+            String key = request.idempotencyKey();
+            String hash = request.inputHash();
+            if (key == null || hash == null || !key.matches("[0-9a-f]{64}") || !hash.matches("[0-9a-f]{64}")) {
+                throw new BusinessException(HttpStatus.BAD_REQUEST, "INVALID_SESSION_IDENTITY",
+                        "idempotencyKey and inputHash must both be SHA-256 hex digests");
+            }
+            sessionMapper.insertOnce(Ids.newId(), key, hash);
+            SessionEntity existing = sessionMapper.findCreation(key, hash);
+            if (existing == null) {
+                throw new BusinessException(HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT",
+                        "session creation input changed");
+            }
+            return new CreateSessionResponse(existing.getId(), existing.getStatus());
+        }
+
         SessionEntity session = new SessionEntity();
         session.setId(Ids.newId());
         session.setStatus(SessionStatus.ACTIVE.name());

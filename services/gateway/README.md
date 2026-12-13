@@ -27,9 +27,11 @@ replay snapshot together. An explicit provider failure releases the reservation
 and removes only that request's active claim. Missing usage keeps the reservation
 even when the reply is replayable.
 
-Startup clears legacy claims without a chargeable attempt and moves outstanding
-reservations to UNKNOWN. A key with a possible charge and no snapshot returns
-HTTP 409 with `reconciliation_required` and the original `X-Request-ID`.
+Startup clears legacy claims without a chargeable attempt and moves reservations
+to UNKNOWN only after their owning PostgreSQL session lock is gone. A live peer's
+reservation stays RESERVED. If an instance loses its owner connection, it refuses
+new reservations until restart. A key with a possible charge and no snapshot
+returns HTTP 409 with `reconciliation_required` and the original `X-Request-ID`.
 Use the ID to inspect attempt 1. Its Trace may be absent.
 
 - First verify the original worker has stopped and obtain provider billing evidence.

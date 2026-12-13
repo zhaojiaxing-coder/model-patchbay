@@ -46,8 +46,11 @@ cd services/gateway
 .venv/bin/python -m eval.run \
   --dataset eval/datasets/seed \
   --profile all_cheap \
+  --run-id baseline-2026-12-13 \
   --output eval/reports/all_cheap.md
 ```
+
+`--run-id` defaults to a printed new ID. Resume a failed run with the same ID and identical dataset, profile, provider model, budget, token limit and prompt version. Use a new ID when any of those inputs change. The JSON report records the run ID and failed request IDs, and the CLI exits non-zero when any request fails.
 
 `--profile` 可选：`rule`、`all_cheap`、`all_strong`、`multi_signal`。
 
@@ -79,12 +82,14 @@ cd services/gateway
 
 ```bash
 .venv/bin/python -m eval.business --base-url http://127.0.0.1:8080 --strict \
+  --run-id business-contract-2026-12-13 \
   --output eval/reports/business.md
 .venv/bin/python -m eval.business --base-url http://127.0.0.1:8080 \
   --dataset eval/datasets/seed --output eval/reports/business-seed.md
 ```
 
-- 默认的 [5 段手写契约样本](datasets/business/contracts.jsonl) 共 10 个用户轮，覆盖 FAQ 引用、补充后命中、连续无资料转人工、缺订单号追问、草稿、主动转人工和拒答。每段创建新会话，只提交用户文本、从 1 起的用户轮次和随机幂等键。每轮回读持久化响应与当前会话。消息的 `ticketCount` 表示本轮关联数，会话的计数等于截至当前出现的不同工单数。草稿另读工单详情，回答按请求 ID 回读 Trace 并核对会话。
+- `--run-id` 默认打印新任务 ID。重跑必须复用原 ID 和相同样本。业务服务按该 ID 与 conversation ID 幂等找回原会话，逐用户轮复用原键。
+- 默认的 [5 段手写契约样本](datasets/business/contracts.jsonl) 共 10 个用户轮，覆盖 FAQ 引用、补充后命中、连续无资料转人工、缺订单号追问、草稿、主动转人工和拒答。每段通过稳定创建键恢复会话，逐用户轮使用稳定幂等键。每轮回读持久化响应与当前会话。消息的 `ticketCount` 表示本轮关联数，会话的计数等于截至当前出现的不同工单数。草稿另读工单详情，回答按请求 ID 回读 Trace 并核对会话。
 - 执行或协议错误总是以非零状态退出。`--strict` 也会因最终动作、逐轮动作、标注字段、预期资料 ID 不符，或费用未知、跳过轮次而失败。转人工之后停止发消息，单列由转人工和错误导致的跳过轮数。无来源标注时不判断相关性。标签只参与评分。
 - JSON 保留脱敏后的观测信息，包括会话、业务和网关请求 ID、决策原因、来源 ID 和耗时。报告不写消息原文、回复或工单字段值。P95 只计消息 POST。已知成本汇总成功 Trace 的人民币费用，UNKNOWN 单列，费用不齐时不报平均值。超额时 Trace 金额可能高于实际预算扣减。
 - 最终动作按最后执行的动作与会话标签比较。工单字段 F1 按最后一张草稿中有标注的字段做精确匹配。来源命中要求包含全部预期 ID，不能证明回答逐句有依据。seed 中 CrossWOZ 的任务领域与演示知识库不同，提前转人工会降低覆盖率。两套小样本均仅作探索或回归，不能代表真实模型效果。

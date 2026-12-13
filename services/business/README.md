@@ -47,7 +47,7 @@ mvn -q test
 mvn spring-boot:run
 ```
 
-Flyway applies migrations through `V3__turn_failure_code.sql` on startup.
+Flyway applies migrations through the latest versioned migration on startup.
 The nullable `turns.failure_code` records payment-card rejections. Existing
 failures retain their original retry restrictions.
 
@@ -65,7 +65,11 @@ columns. Keep the API and database in UTC; convert at the presentation boundary.
 
 ## Endpoints
 
-- `POST /api/sessions` — create session
+- `POST /api/evaluations` — submit a `gateway_compare` or `business_replay` job with an idempotency key; returns `202`, `jobId`, `runId` and the report URL
+- `GET /api/evaluations/{jobId}` — query job status, progress and retry/error fields
+- `GET /api/evaluations/{jobId}/report` — read the structured report after it is stored
+- `POST /api/evaluations/{jobId}/cancel` — cancel queued work or request cancellation of running work
+- `POST /api/sessions` — create session, optionally pass `idempotencyKey` and `inputHash` SHA-256 hex digests to replay the same session creation
 - `POST /api/sessions/{id}/messages` — send a turn (`turnId`, `content`, optional `idempotencyKey`)
 - `POST /api/sessions/{id}/messages/stream` — same request, SSE `delta / done / error`
 - `GET /api/sessions/{id}` — session, messages, ticket summary, handoff state
@@ -88,6 +92,8 @@ columns. Keep the API and database in UTC; convert at the presentation boundary.
   request hash, order/issue columns, JSON fields
 - `ticket_events` — append-only, from/to status, source turn, actor
 - `handoffs` / `handoff_events` — one active handoff per session, append-only events
+- `evaluation_jobs` / `evaluation_reports` — frozen evaluation input, task state and structured report
+- `outbox_events` — transactional events awaiting the RabbitMQ relay
 
 ## Flow
 

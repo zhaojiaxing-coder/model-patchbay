@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import os
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
+from opentelemetry.propagate import extract
 from starlette.concurrency import run_in_threadpool
 
 from app.admission.checks import admit
 from app.config import settings
-from app.enums import AttemptStatus, Tier
+from app.enums import Tier
 from app.execution.completion import AdapterError, Completion, InProgress, ReconciliationRequired
 from app.execution.streaming.engine import StreamingChat
 from app.ledger import (
@@ -20,6 +22,13 @@ from app.ledger import (
 )
 from app.ledger.money import to_micros
 from app.providers import FakeProvider, OpenAICompatibleProvider, Provider, ProviderError
+from app.resilience import (
+    LocalResilience,
+    OutboundControlUnavailable,
+    OutboundDenied,
+    RedisResilience,
+    Resilience,
+)
 from app.routing.attempts import AttemptPlanner
 from app.routing.router import build_catalog
 from app.schemas import (
@@ -28,6 +37,7 @@ from app.schemas import (
     ChatResponse,
     TraceResponse,
 )
+from app.telemetry import HTTP_DURATION, HTTP_REQUESTS, metrics_app, tracer
 
 
 def build_providers() -> dict[str, Provider]:
@@ -53,15 +63,21 @@ def build_providers() -> dict[str, Provider]:
 def create_app(
     ledger: Ledger | None = None,
     providers: dict[str, Provider] | None = None,
+    resilience: Resilience | None = None,
     *,
     eval_mode: bool = False,
 ) -> FastAPI:
+    owns_ledger = ledger is None
     ledger = ledger or Ledger(settings.database_url)
     providers = providers or build_providers()
+    owns_resilience = resilience is None
+    redis_url = os.getenv("OUTBOUND_REDIS_URL")
+    resilience = resilience or (
+        RedisResilience.from_url(redis_url) if redis_url else LocalResilience()
+    )
     catalog = build_catalog()
 
-    @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def startup() -> None:
         await run_in_threadpool(
             ledger.ensure_budget,
             settings.default_scope,
@@ -74,24 +90,56 @@ def create_app(
             to_micros(settings.business_budget),
             settings.currency,
         )
-        # A crash can leave attempts RESERVED. Move them to UNKNOWN so the
-        # reservation is visible to reconciliation instead of leaking forever.
         await run_in_threadpool(ledger.recover_unstarted_claims)
-        open_attempts = await run_in_threadpool(ledger.recover_open_attempts)
-        for attempt in open_attempts:
-            if attempt.status == AttemptStatus.RESERVED:
-                await run_in_threadpool(
-                    ledger.mark_unknown,
-                    request_id=attempt.request_id,
-                    attempt_no=attempt.attempt_no,
-                )
-        yield
+        await run_in_threadpool(ledger.recover_orphans)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        try:
+            await startup()
+            yield
+        finally:
+            if owns_ledger:
+                await run_in_threadpool(ledger.close)
+            if owns_resilience:
+                await resilience.close()
 
     app = FastAPI(title="Model Patchbay Gateway", version="0.1.0", lifespan=lifespan)
     app.state.ledger = ledger
     app.state.providers = providers
     app.state.catalog = catalog
     app.state.eval_mode = eval_mode
+    app.state.resilience = resilience
+
+    @app.middleware("http")
+    async def observe_http(request, call_next):
+        path = request.url.path
+        if path == "/v1/chat/completions":
+            route_name = "chat_completions"
+        elif path.startswith("/v1/traces/"):
+            route_name = "trace_lookup"
+        elif path == "/v1/balance":
+            route_name = "balance"
+        else:
+            route_name = "other"
+        started = time.perf_counter()
+        with tracer().start_as_current_span(
+            "gateway.http", context=extract(request.headers), attributes={"http.route": route_name}
+        ) as span:
+            try:
+                response = await call_next(request)
+            except Exception:
+                HTTP_REQUESTS.labels(route_name, "500").inc()
+                HTTP_DURATION.labels(route_name).observe(time.perf_counter() - started)
+                span.set_attribute("http.response.status_code", 500)
+                raise
+            status = str(response.status_code)
+            span.set_attribute("http.response.status_code", response.status_code)
+            HTTP_REQUESTS.labels(route_name, status).inc()
+            HTTP_DURATION.labels(route_name).observe(time.perf_counter() - started)
+            return response
+
+    app.mount("/metrics", metrics_app())
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -130,6 +178,7 @@ def create_app(
                     max_output_tokens=options.max_output_tokens,
                     currency=settings.currency,
                     force_tier=options.force_tier,
+                    resilience=app.state.resilience,
                 )
                 await chat.prepare()
                 return StreamingResponse(
@@ -145,7 +194,8 @@ def create_app(
                 request.messages,
                 options.max_output_tokens,
             )
-            result = await Completion(app.state.ledger, planner, options, settings.currency).run()
+            result = await Completion(app.state.ledger, planner, options, settings.currency,
+                                      resilience=app.state.resilience).run()
             # Return a stored JSON snapshot verbatim, including older response versions.
             return JSONResponse(content=result) if isinstance(result, dict) else result
         except ReconciliationRequired as exc:
@@ -158,6 +208,17 @@ def create_app(
             raise HTTPException(status_code=409, detail="duplicate request in progress") from exc
         except InsufficientBudget as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from exc
+        except OutboundDenied as exc:
+            if exc.code == "provider_rate_limited":
+                seconds = max(1, (exc.retry_after_ms + 999) // 1000)
+                return JSONResponse(status_code=429,
+                    content={"detail": exc.code, "retry_after_ms": exc.retry_after_ms},
+                    headers={"Retry-After": str(seconds)})
+            seconds = max(1, (exc.retry_after_ms + 999) // 1000)
+            raise HTTPException(status_code=503, detail=exc.code,
+                                headers={"Retry-After": str(seconds)}) from exc
+        except OutboundControlUnavailable as exc:
+            raise HTTPException(status_code=503, detail="outbound_control_unavailable") from exc
         except CurrencyMismatch as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LedgerError as exc:

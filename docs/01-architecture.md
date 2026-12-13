@@ -165,7 +165,7 @@ Java 决定一次对话该做什么。Python 决定一次模型调用如何路�
 
 1. 预留先锁预算行。普通请求有键时在同一事务内认领并写尝试，余额不足整笔回滚。已完成键重放原快照，重复请求不再出站。流式回退独立预留。
 2. Provider 调用在事务外。结束事务按预算行、尝试行的顺序加锁，写 Trace 后按 scope、键、原请求 ID 和进行中状态更新认领。写入失败整体回滚。明确失败释放预留并删除本次认领。成功有用量时按整数微单位结算，超出预留的部分单记 `overage_micros`。成功无用量时保留预留并标记 UNKNOWN，两种成功都可重放。
-3. 启动时清理没有尝试或尝试均已释放的遗留认领，将 RESERVED 标为 UNKNOWN。另一实例迟到的未知用量可补写缺失 Trace，不能覆盖已结束的尝试。该恢复流程沿用全库扫描，不判断其他实例是否仍在执行。
+3. 每个网关 Ledger 持有独立 PostgreSQL 会话级 advisory 锁，尝试记录该所有者 ID。启动只恢复所有者连接已断开的 RESERVED，活实例的预留保持 RESERVED。所有者连接丢失后，该 Ledger 拒绝新 reserve，已完成键仍可重放；关闭或崩溃会释放锁。恢复保留预留、幂等认领和 request ID，等待人工对账。
 4. 缺失快照且可能计费时不自动重发。确认原调用已终止且未计费后可释放。确认已计费时按账单补结，有可核实的原响应才能恢复快照。详见[恢复步骤](../services/gateway/README.md#recovery)。[事务回归](../services/gateway/tests/test_atomic_completion.py) 在 SQL 更新后、提交前注入异常，并验证重启和同键竞争。
 
 ### 7.5 Trace 与账单闭合（目标）
@@ -181,7 +181,7 @@ Java 决定一次对话该做什么。Python 决定一次模型调用如何路�
 - [BusinessRunner](../services/gateway/eval/business.py) 逐轮调用 Spring Boot 普通消息 API，回读已提交快照、会话、工单和网关 Trace。Java 负责检索与动作。期望动作、证据和工单标注只用于评分。转人工后停止发送，报告单列跳过轮数。
 - [EvalRunner](../services/gateway/eval/runner.py) 用 Python 规则与 ASGI 客户端对照网关档位。它不验证 Java 的检索结果或业务副作用。
 
-两者输出 Markdown 和 JSON。严格业务回归与探索性样本分开执行。多信号路由、人工盲评与 CI 质量门禁仍是[评测目标](02-evaluation.md)。
+两种 runner 接受 run ID，默认新建随机 ID；同一 run ID 下以样本及配置指纹锁定输入，输出路径不改变任务身份。网关复用会话 scope 和逐轮幂等键，业务服务以 session 创建幂等键恢复原会话，turn 键由 run、conversation、turn 推导。失败时停在失败轮，重跑依靠已提交快照重建历史。不同 run ID 创建隔离预算与业务会话。两者输出 Markdown 和 JSON。严格业务回归与探索性样本分开执行。多信号路由、人工盲评与 CI 质量门禁仍是[评测目标](02-evaluation.md)。
 
 ## 9. 开源组件集成（备选）
 

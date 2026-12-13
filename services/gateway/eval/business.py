@@ -7,12 +7,13 @@ import asyncio
 import json
 import math
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from uuid import uuid4
 
 import httpx
 
+from .identity import digest, input_hash, run_id_or_new, validate_samples
 from .run import load_conversations
 from .runner import ConversationResult, TurnResult
 from .schema import Action, Conversation, Turn
@@ -53,13 +54,31 @@ class BusinessResult(ConversationResult):
 
 
 class BusinessRunner:
-    def __init__(self, client: httpx.AsyncClient):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        run_id: str | None = None,
+        before_turn: Callable[[], Awaitable[None]] | None = None,
+        on_turn: Callable[[Conversation, ObservedTurn], Awaitable[None]] | None = None,
+    ) -> None:
+        self.run_id = run_id_or_new(run_id)
         self.client = client
+        self.before_turn = before_turn
+        self.on_turn = on_turn
 
     async def _api(self, path: str, body: dict | None = None) -> dict:
         response = (
             await self.client.get(path) if body is None else await self.client.post(path, json=body)
         )
+        if response.status_code == 409:
+            code = response.json().get("code")
+            if code == "reconciliation_required":
+                exc = ContractError(code)
+                exc.request_id = response.headers.get("X-Request-ID")
+                raise exc
+            if code == "IDEMPOTENCY_CONFLICT":
+                raise ContractError("input_conflict")
         require(response.status_code == 200, f"http_{response.status_code}")
         envelope = response.json()
         require(
@@ -71,6 +90,7 @@ class BusinessRunner:
         return envelope["data"]
 
     async def run(self, conversations: list[Conversation]) -> list[BusinessResult]:
+        validate_samples(conversations)
         return [await self._conversation(c) for c in conversations]
 
     async def _conversation(self, sample: Conversation) -> BusinessResult:
@@ -88,7 +108,10 @@ class BusinessRunner:
         require(result.planned > 0, "conversation_without_user")
         tickets: set[str] = set()
         session = ""
+        key = digest("business", self.run_id, sample.conversation_id)
         for n, user in enumerate(sample.user_turns, 1):
+            if self.before_turn:
+                await self.before_turn()
             turn = ObservedTurn(
                 n,
                 "",
@@ -101,27 +124,35 @@ class BusinessRunner:
                 0,
                 None,
                 None,
-                idempotency_key=uuid4().hex,
+                idempotency_key=digest(key, n),
             )
             result.turns.append(turn)
             try:
                 if n == 1:
-                    session = (await self._api("/api/sessions", {}))["sessionId"]
+                    creation = {"idempotencyKey": key, "inputHash": input_hash(sample)}
+                    session = (await self._api("/api/sessions", creation))["sessionId"]
                     require(isinstance(session, str) and bool(session), "invalid_session")
                 turn.session_id = session
-                await self._execute(turn, user, tickets)
+                await self._execute(turn, user, tickets, result.planned)
             except (ContractError, httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+                turn.request_id = getattr(exc, "request_id", turn.request_id)
                 turn.error = str(exc) if isinstance(exc, ContractError) else type(exc).__name__
                 turn.cost_known = False
                 turn.predicted_action = Action.UNRESOLVED
                 result.predicted_label = Action.UNRESOLVED
+                if self.on_turn:
+                    await self.on_turn(sample, turn)
                 break
             result.predicted_label = turn.predicted_action
+            if self.on_turn:
+                await self.on_turn(sample, turn)
             if turn.status in ("WAITING_HUMAN", "CLOSED"):
                 break
         return result
 
-    async def _execute(self, turn: ObservedTurn, user: Turn, tickets: set[str]) -> None:
+    async def _execute(
+        self, turn: ObservedTurn, user: Turn, tickets: set[str], planned: int
+    ) -> None:
         sid, n = turn.session_id, turn.turn_id
         path = f"/api/sessions/{sid}"
         started = time.perf_counter()
@@ -141,15 +172,21 @@ class BusinessRunner:
         saved = await self._api(f"{path}/turns/{n}")
         require(saved["status"] == "COMPLETED" and saved["response"] == data, "snapshot_mismatch")
         view = await self._api(path)
-        require(
-            view["sessionId"] == sid and view["status"] == data["sessionStatus"] == status,
-            "session_mismatch",
+        require(view["sessionId"] == sid and data["sessionStatus"] == status, "session_mismatch")
+        # A later committed reply makes the live session an invalid historical oracle.
+        historical = any(
+            m["role"] == "assistant" and m["turnId"] > n for m in view.get("messages", [])
         )
+        if historical:
+            require(n < planned and status != "WAITING_HUMAN", "unexpected_later_turn")
+        else:
+            require(view["status"] == status, "session_mismatch")
+            require(view["handoffState"] == data["handoffState"], "handoff_mismatch")
         turn.status = status
         turn.reason = data.get("decisionReason")
-        turn.handoff_state = view["handoffState"]
+        turn.handoff_state = data["handoffState"]
         handoff = "REQUESTED" if action == Action.HANDOFF else "none"
-        require(turn.handoff_state == data["handoffState"] == handoff, "handoff_mismatch")
+        require(turn.handoff_state == handoff, "handoff_mismatch")
         turn.ticket_id = data["ticketId"]
         if action == Action.DRAFT_TICKET:
             require(bool(turn.ticket_id), "no_ticket")
@@ -166,12 +203,13 @@ class BusinessRunner:
             tickets.add(turn.ticket_id)
         else:
             require(turn.ticket_id is None, "unexpected_ticket")
-        turn.ticket_count = view["ticketCount"]
+        turn.ticket_count = len(tickets)
         # The message counts the ticket associated with this turn only.
         require(
             data["ticketCount"] == int(turn.ticket_id is not None), "turn_ticket_count_mismatch"
         )
-        require(turn.ticket_count == len(tickets), "ticket_count_mismatch")
+        if not historical:
+            require(view["ticketCount"] == turn.ticket_count, "ticket_count_mismatch")
         turn.request_id = data["gatewayRequestId"]
         turn.source_ids = [s["id"] for s in data["sources"]]
         if action == Action.AI_RESOLVED:
@@ -283,6 +321,7 @@ def markdown(m: dict) -> str:
     f1 = f"{m['field_f1']:.3f}" if m["field_support"] else "无标注"
     lines = [
         "# Java 业务链路回放",
+        f"运行 ID `{m['run_id']}`" if "run_id" in m else "",
         "",
         "服务端决定 Provider。动作匹配仅验证决策，模型质量需要独立评测。",
         "每类不足 30 段的结果均为探索性。",
@@ -312,8 +351,11 @@ def markdown(m: dict) -> str:
 
 async def run(args: argparse.Namespace) -> None:
     samples = load_conversations(args.dataset, args.split)
+    run_id = run_id_or_new(args.run_id)
+    print(f"run_id={run_id}", flush=True)
     async with httpx.AsyncClient(base_url=args.base_url, timeout=90, trust_env=False) as client:
-        metrics = business_metrics(await BusinessRunner(client).run(samples))
+        metrics = business_metrics(await BusinessRunner(client, run_id=run_id).run(samples))
+    metrics["run_id"] = run_id
     output = args.output
     output.parent.mkdir(parents=True, exist_ok=True)
     output.with_suffix(".json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2))
@@ -326,6 +368,7 @@ async def run(args: argparse.Namespace) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Replay against an isolated Java test deployment")
     parser.add_argument("--base-url", required=True)
+    parser.add_argument("--run-id", help="resume this evaluation, default creates a new run")
     parser.add_argument("--dataset", type=Path, default=Path("eval/datasets/business"))
     parser.add_argument(
         "--strict",
