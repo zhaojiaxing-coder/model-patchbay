@@ -219,7 +219,9 @@ class StreamingChat:
     # -- ledger ---------------------------------------------------------
 
     async def _provider_stream(self, plan: AttemptPlan) -> AsyncIterator[StreamEvent]:
-        with tracer().start_as_current_span(
+        # The consumer can close the iterator in a different task after a yield.
+        # Inherit the parent without attaching a context token across frames.
+        with tracer().start_span(
             "gateway.provider.stream",
             attributes={
                 "provider.name": plan.route.provider,
