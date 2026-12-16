@@ -32,11 +32,19 @@ type Attempt struct {
 // No caller may dispatch until both the claim and the reservation commit.
 func (s *Store) Reserve(ctx context.Context, p Attempt) ([]byte, error) {
 	var replay []byte
+	wait := time.Now()
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if s.Observe != nil {
+			s.Observe("pool_wait_seconds", "", wait)
+		}
+		lock := time.Now()
 		var available int64
 		var currency string
 		if err := tx.QueryRow(ctx, "select limit_micros-spent_micros-reserved_micros,currency from budgets where scope=$1 for update", p.Scope).Scan(&available, &currency); err != nil {
 			return err
+		}
+		if s.Observe != nil {
+			s.Observe("budget_lock_seconds", "", lock)
 		}
 		if p.Key != "" {
 			tag, err := tx.Exec(ctx, `insert into idempotency_keys(scope,idempotency_key,request_id,status,created_at)
@@ -153,10 +161,19 @@ func (s *Store) Finish(ctx context.Context, p Attempt, target string, actual int
 		if snapshot == nil {
 			return nil
 		}
-		tag, e := tx.Exec(ctx, "update idempotency_keys set status='completed',response_json=$4 where scope=$1 and idempotency_key=$2 and request_id=$3 and status='in_progress'", p.Scope, p.Key, p.ID, snapshot)
+		tag, e := tx.Exec(ctx, "update idempotency_keys set status='completed',response_json=$4 where scope=$1 and idempotency_key=$2 and request_id=$3 and status='in_progress' and $4::jsonb->>'id'=$3", p.Scope, p.Key, p.ID, snapshot)
 		if e == nil && tag.RowsAffected() != 1 {
 			return ErrBusy
 		}
 		return e
 	})
+}
+
+// Discard a claim whose next attempt could not be reserved.
+func (s *Store) Discard(ctx context.Context, p Attempt) error {
+	if p.Key == "" {
+		return nil
+	}
+	_, e := s.pool.Exec(ctx, `delete from idempotency_keys k where scope=$1 and idempotency_key=$2 and request_id=$3 and status='in_progress' and not exists (select from attempts a where a.request_id=k.request_id and a.status<>'RELEASED')`, p.Scope, p.Key, p.ID)
+	return e
 }

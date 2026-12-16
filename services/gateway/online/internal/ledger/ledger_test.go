@@ -3,9 +3,11 @@ package ledger
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"testing"
+	"time"
 )
 
 // docs/00 §10: a competing claim must never reserve twice. Recovery must
@@ -82,8 +84,13 @@ func TestRecovery(t *testing.T) {
 		t.Fatal("invalid snapshot committed")
 	}
 	check(0, 9)
+	if e = b.Finish(ctx, p, Settled, 13, "ok", []byte("{}")); e == nil {
+		t.Fatal("foreign snapshot accepted")
+	}
+	check(0, 9)
+	snap, _ := json.Marshal(map[string]string{"id": p.ID})
 	for range 2 {
-		if e = b.Finish(ctx, p, Settled, 13, "ok", []byte("{}")); e != nil {
+		if e = b.Finish(ctx, p, Settled, 13, "ok", snap); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -92,7 +99,36 @@ func TestRecovery(t *testing.T) {
 	if e = b.pool.QueryRow(ctx, "select overage_micros from attempts where request_id=$1", p.ID).Scan(&over); e != nil || over != 4 {
 		t.Fatal(e, over)
 	}
-	if v, e := b.Reserve(ctx, p); e != nil || string(v) != "{}" {
+	if v, e := b.Reserve(ctx, p); e != nil || !json.Valid(v) {
 		t.Fatal(e, string(v))
 	}
+}
+
+// A schema-current startup must not take an exclusive table lock while
+// another instance is serving traffic (observed SQLSTATE 40P01).
+func TestStartupWithActiveTransaction(t *testing.T) {
+	dsn := os.Getenv("GATEWAY_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("dedicated database required")
+	}
+	s, e := Open(t.Context(), dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	tx, e := s.pool.Begin(t.Context())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tx.Rollback(t.Context())
+	if _, e = tx.Exec(t.Context(), "lock table budgets, attempts in row share mode"); e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	other, e := Open(ctx, dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	other.Close()
 }

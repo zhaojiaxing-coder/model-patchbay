@@ -18,6 +18,7 @@ import (
 var schema string
 
 type Store struct {
+	Observe func(string, string, time.Time)
 	pool    *pgxpool.Pool
 	owner   *pgx.Conn
 	ownerID int64
@@ -51,8 +52,20 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		if _, e := tx.Exec(ctx, "select pg_advisory_xact_lock(-781041122)"); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(ctx, schema); e != nil {
+		// Even ALTER ... IF NOT EXISTS acquires ACCESS EXCLUSIVE. Avoid taking
+		// it at every startup, especially when another instance is settling.
+		var current bool
+		if e := tx.QueryRow(ctx, `select to_regclass('request_traces') is not null
+ and to_regclass('idempotency_keys') is not null and to_regclass('idx_attempts_status') is not null
+ and (select count(*) from pg_attribute where not attisdropped and
+ ((attrelid=to_regclass('budgets') and attname='eval_input_hash') or
+ (attrelid=to_regclass('attempts') and attname in ('owner_id','overage_micros'))))=3`).Scan(&current); e != nil {
 			return e
+		}
+		if !current {
+			if _, e := tx.Exec(ctx, schema); e != nil {
+				return e
+			}
 		}
 		_, e := tx.Exec(ctx, `delete from idempotency_keys k where status='in_progress' and not exists
  (select 1 from attempts a where a.request_id=k.request_id and a.scope=k.scope and a.status<>'RELEASED')`)
@@ -74,6 +87,9 @@ func (s *Store) Close() {
 	defer s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	if !s.owner.IsClosed() {
+		_, _ = s.owner.Exec(ctx, "select pg_advisory_unlock($1)", s.ownerID)
+	}
 	s.owner.Close(ctx)
 }
 
