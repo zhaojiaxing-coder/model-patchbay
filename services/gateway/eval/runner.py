@@ -10,6 +10,7 @@ from app.config import settings
 from app.ledger import Ledger
 from app.ledger.money import to_micros
 
+from . import remote
 from .identity import digest, input_hash, run_id_or_new, validate_samples
 from .policy import PolicyDecision, RulePolicy
 from .schema import Action, Conversation
@@ -63,8 +64,9 @@ class EvalRunner:
     def __init__(
         self,
         *,
-        app,
-        ledger: Ledger,
+        app=None,
+        ledger: Ledger | None = None,
+        runtime: dict | None = None,
         policy: RulePolicy,
         profile: str = "rule",
         run_id: str | None = None,
@@ -75,6 +77,7 @@ class EvalRunner:
         trace_headers: dict[str, str] | None = None,
     ) -> None:
         self.run_id = run_id_or_new(run_id)
+        self.runtime = runtime
         self.app = app
         self.ledger = ledger
         self.policy = policy
@@ -94,21 +97,29 @@ class EvalRunner:
 
     async def run(self, conversations: list[Conversation]) -> list[ConversationResult]:
         validate_samples(conversations)
-        providers = {
-            tier: (
-                type(provider).__name__,
-                getattr(provider, "base_url", None),
-                self.app.state.catalog[tier].model,
+        if self.runtime is not None:
+            providers = self.runtime["models"]
+            session = remote.client(self.runtime, self.trace_headers)
+        else:
+            # In-process reference is available only through explicit test injection.
+            if self.app is None or self.ledger is None:
+                raise ValueError("provide a Go runtime or an explicit reference fixture")
+            providers = {
+                tier: (
+                    type(provider).__name__,
+                    getattr(provider, "base_url", None),
+                    self.app.state.catalog[tier].model,
+                )
+                for tier, provider in self.app.state.providers.items()
+            }
+            session = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self.app),
+                base_url="http://eval",
+                timeout=30.0,
+                headers=self.trace_headers,
             )
-            for tier, provider in self.app.state.providers.items()
-        }
         results: list[ConversationResult] = []
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=self.app),
-            base_url="http://eval",
-            timeout=30.0,
-            headers=self.trace_headers,
-        ) as client:
+        async with session as client:
             for conversation in conversations:
                 scope = "eval_" + digest("gateway", self.run_id, conversation.conversation_id)
                 fingerprint = input_hash(
@@ -118,16 +129,29 @@ class EvalRunner:
                     providers=providers,
                     budget=self.budget_micros,
                     max_output_tokens=self.max_output_tokens,
-                    prompt=settings.default_prompt_version,
-                    currency=settings.currency,
+                    prompt=self.runtime["prompt"]
+                    if self.runtime
+                    else settings.default_prompt_version,
+                    currency=self.runtime["currency"] if self.runtime else settings.currency,
+                    **({"revision": self.runtime["revision"]} if self.runtime else {}),
                 )
-                await run_in_threadpool(
-                    self.ledger.ensure_budget,
-                    scope,
-                    self.budget_micros,
-                    settings.currency,
-                    eval_input_hash=fingerprint,
-                )
+                if self.runtime:
+                    response = await client.post(
+                        "/internal/eval/budget",
+                        json={"scope": scope, "limit": self.budget_micros, "hash": fingerprint},
+                    )
+                    if response.status_code == 409:
+                        raise ValueError("evaluation input changed, use a new run ID")
+                    response.raise_for_status()
+                else:
+                    assert self.ledger is not None
+                    await run_in_threadpool(
+                        self.ledger.ensure_budget,
+                        scope,
+                        self.budget_micros,
+                        settings.currency,
+                        eval_input_hash=fingerprint,
+                    )
                 history: list[dict] = []
                 turn_results: list[TurnResult] = []
                 session_id = scope
@@ -158,23 +182,26 @@ class EvalRunner:
                     response = await client.post("/v1/chat/completions", json=body)
                     if response.status_code != 200:
                         failed_turn = TurnResult(
-                                turn_id=turn.turn_id,
-                                text=turn.text,
-                                expected_action=turn.expected_action,
-                                predicted_action=Action.UNRESOLVED,
-                                task=decision.task,
-                                response="",
-                                request_id=response.headers.get("X-Request-ID"),
-                                cost=0.0,
-                                latency_ms=0,
-                                answer_hit=None,
-                                trace_status=None,
-                                session_id=session_id,
-                                idempotency_key=idempotency_key,
-                                error=("reconciliation_required" if response.status_code == 409
-                                    and response.json().get("detail") == "reconciliation_required"
-                                    else f"http_{response.status_code}"),
-                            )
+                            turn_id=turn.turn_id,
+                            text=turn.text,
+                            expected_action=turn.expected_action,
+                            predicted_action=Action.UNRESOLVED,
+                            task=decision.task,
+                            response="",
+                            request_id=response.headers.get("X-Request-ID"),
+                            cost=0.0,
+                            latency_ms=0,
+                            answer_hit=None,
+                            trace_status=None,
+                            session_id=session_id,
+                            idempotency_key=idempotency_key,
+                            error=(
+                                "reconciliation_required"
+                                if response.status_code == 409
+                                and response.json().get("detail") == "reconciliation_required"
+                                else f"http_{response.status_code}"
+                            ),
+                        )
                         turn_results.append(failed_turn)
                         if self.on_turn:
                             await self.on_turn(conversation, failed_turn)

@@ -107,6 +107,9 @@ func (q request) length() int64 {
 	return n
 }
 func (q request) valid(eval bool) bool {
+	if eval && !evalID.MatchString(q.Meta.Scope) {
+		return false
+	}
 	if q.Messages == nil || q.Meta.Max < 1 || q.Meta.Max > 4096 {
 		return false
 	}

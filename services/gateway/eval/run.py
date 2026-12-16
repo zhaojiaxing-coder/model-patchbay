@@ -3,15 +3,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from contextlib import closing
 from pathlib import Path
 
-from app.config import settings
-from app.ledger import Ledger
-from app.main import build_providers, create_app
-from app.providers import FakeProvider
-from app.routing.router import PROFILES
-
+from . import remote
 from .identity import run_id_or_new
 from .policy import build_policy
 from .runner import EvalRunner
@@ -42,30 +36,23 @@ async def run(args: argparse.Namespace) -> None:
 
     run_id = run_id_or_new(args.run_id)
     print(f"run_id={run_id}", flush=True)
-    with closing(Ledger(settings.database_url)) as ledger:
-        providers = build_providers()
-        provider_mode = (
-            "fake"
-            if providers and all(isinstance(item, FakeProvider) for item in providers.values())
-            else "real"
-        )
-        app = create_app(ledger=ledger, providers=providers, eval_mode=True)
-        policy = build_policy("rule")
-        runner = EvalRunner(
-            app=app,
-            ledger=ledger,
-            policy=policy,
-            profile=args.profile,
-            run_id=run_id,
-            budget=args.budget,
-            max_output_tokens=args.max_output_tokens,
-        )
-        await asyncio.to_thread(ledger.recover_unstarted_claims)
-        await asyncio.to_thread(ledger.recover_orphans)
-        results = await runner.run(conversations)
+    runtime = await asyncio.to_thread(remote.runtime)
+    provider_mode = remote.provider_mode(runtime)
+    if args.profile not in runtime["profiles"]:
+        raise ValueError("unsupported routing profile")
+    runner = EvalRunner(
+        runtime=runtime,
+        policy=build_policy("rule"),
+        profile=args.profile,
+        run_id=run_id,
+        budget=args.budget,
+        max_output_tokens=args.max_output_tokens,
+    )
+    results = await runner.run(conversations)
 
     metrics = score(results)
     metrics["provider_mode"] = provider_mode
+    metrics["gateway_revision"] = runtime["revision"]
     metrics["run_id"] = run_id
     metrics["execution_errors"] = [
         dict(
@@ -107,7 +94,6 @@ def main() -> None:
     parser.add_argument(
         "--profile",
         default="rule",
-        choices=PROFILES,
     )
     parser.add_argument("--split", default=None, choices=[None, "dev", "holdout"])
     parser.add_argument("--limit", type=int, default=None)

@@ -20,6 +20,7 @@ import (
 )
 
 type gateway struct {
+	token                            string
 	metrics                          metrics
 	spans                            chan object
 	store                            *ledger.Store
@@ -59,6 +60,12 @@ func run() error {
 	}
 	defer store.Close()
 	g := &gateway{store: store, scope: env("GATEWAY_DEFAULT_SCOPE", "default"), currency: env("GATEWAY_CURRENCY", "CNY"), prompt: env("GATEWAY_PROMPT_VERSION", "v1"), profile: env("ROUTING_PROFILE", "rule"), models: map[string]model{}, eval: os.Getenv("GATEWAY_EVAL_MODE") == "true"}
+	if g.eval {
+		g.token = os.Getenv("GATEWAY_EVAL_TOKEN")
+		if strings.TrimSpace(g.token) == "" {
+			return errors.New("evaluation token required")
+		}
+	}
 	if !slices.Contains(profiles, g.profile) {
 		return errors.New("invalid profile")
 	}
@@ -172,6 +179,9 @@ func (g *gateway) routes() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/chat/completions", g.chat)
 	mux.HandleFunc("GET /metrics", g.prometheus)
+	if g.eval {
+		return g.evaluation(mux)
+	}
 	return g.observe(mux)
 }
 func amount(n int64) json.Number { return json.Number(fmt.Sprintf("%d.%06d", n/1000000, n%1000000)) }

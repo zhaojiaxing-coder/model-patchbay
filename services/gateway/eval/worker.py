@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import os
-from contextlib import closing
 from typing import Any
 from uuid import UUID
 
@@ -13,13 +12,10 @@ import httpx
 from aio_pika.abc import AbstractIncomingMessage
 from opentelemetry import propagate
 
-from app.config import settings
-from app.ledger import Ledger
 from app.ledger.money import to_micros
-from app.main import build_providers, create_app
-from app.providers import FakeProvider
 from app.telemetry import tracer as get_tracer
 
+from . import remote
 from .business import BusinessRunner, ObservedTurn, business_metrics
 from .catalog import DATA, catalog
 from .identity import digest
@@ -141,37 +137,27 @@ class Run:
             "on_turn": self.save_turn,
         }
         if kind == "gateway_compare":
-            with closing(Ledger(settings.database_url)) as ledger:
-                await asyncio.to_thread(ledger.recover_orphans)
-                providers = build_providers()
-                gateway_app = create_app(ledger=ledger, providers=providers, eval_mode=True)
-                headers: dict[str, str] = {}
-                propagate.inject(headers)
-                runner = EvalRunner(
-                    app=gateway_app,
-                    trace_headers=headers,
-                    ledger=ledger,
-                    policy=build_policy("rule"),
-                    profile=config["profile"],
-                    budget=config["budget"],
-                    max_output_tokens=config["max_output_tokens"],
-                    **options,
-                )
-                try:
-                    results = await runner.run(samples)
-                finally:
-                    await gateway_app.state.resilience.close()
-                scopes = [
-                    "eval_" + digest("gateway", self.job["run_id"], sample.conversation_id)
-                    for sample in samples
-                ]
-                reserved = await asyncio.to_thread(ledger.reserved_total, scopes)
-            metrics = score(results)
-            mode = (
-                "fake" if all(isinstance(p, FakeProvider) for p in providers.values()) else "real"
+            runtime = current[kind]
+            headers: dict[str, str] = {}
+            propagate.inject(headers)
+            runner = EvalRunner(
+                runtime=runtime,
+                trace_headers=headers,
+                policy=build_policy("rule"),
+                profile=config["profile"],
+                budget=config["budget"],
+                max_output_tokens=config["max_output_tokens"],
+                **options,
             )
-            metrics["provider_mode"] = mode
-            metrics["reserved_micros"] = reserved
+            results = await runner.run(samples)
+            scopes = [
+                "eval_" + digest("gateway", self.job["run_id"], sample.conversation_id)
+                for sample in samples
+            ]
+            totals = await remote.totals(runtime, scopes)
+            metrics = score(results)
+            metrics["provider_mode"] = remote.provider_mode(runtime)
+            metrics["reserved_micros"] = totals["reserved"]
         elif kind == "business_replay":
             headers: dict[str, str] = {}
             propagate.inject(headers)
