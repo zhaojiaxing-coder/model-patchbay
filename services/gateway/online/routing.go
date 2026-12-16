@@ -1,12 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
-	"modelpatchbay/gateway/internal/ledger"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"modelpatchbay/gateway/internal/ledger"
 )
 
 type object = map[string]any
@@ -15,19 +18,64 @@ type message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
+
+// An empty string is valid, while a missing or null content is not.
+func (m *message) UnmarshalJSON(data []byte) error {
+	var v struct {
+		Role    string  `json:"role"`
+		Content *string `json:"content"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.Content == nil {
+		return errors.New("message content required")
+	}
+	*m = message{Role: v.Role, Content: *v.Content}
+	return nil
+}
+
 type request struct {
-	Messages []message `json:"messages"`
-	Stream   bool      `json:"stream"`
-	Meta     struct {
-		Task    string  `json:"task"`
-		Scope   string  `json:"scope"`
-		Prompt  string  `json:"prompt_version"`
-		Key     *string `json:"idempotency_key"`
-		Session string  `json:"session_id"`
-		Force   string  `json:"force_tier"`
-		Profile string  `json:"route_profile"`
-		Max     int     `json:"max_output_tokens"`
-	} `json:"metadata"`
+	Messages []message
+	Stream   bool
+	Meta     metadata
+}
+
+type metadata struct {
+	Task    string  `json:"task"`
+	Scope   string  `json:"-"`
+	Prompt  string  `json:"prompt_version"`
+	Key     *string `json:"idempotency_key"`
+	Session string  `json:"session_id"`
+	Force   string  `json:"force_tier"`
+	Profile string  `json:"route_profile"`
+	Max     int     `json:"-"`
+}
+
+// Only omitted fields inherit defaults. Decoding null into a plain Go
+// scalar would silently keep the previous value, including the budget scope.
+func (g *gateway) decodeChat(dec *json.Decoder) (request, bool) {
+	type inputMeta struct {
+		metadata
+		Scope *string `json:"scope"`
+		Max   *int    `json:"max_output_tokens"`
+	}
+	var v struct {
+		Messages []message  `json:"messages"`
+		Stream   *bool      `json:"stream"`
+		Meta     *inputMeta `json:"metadata"`
+	}
+	v.Stream = new(bool)
+	v.Meta = &inputMeta{Scope: new(g.scope), Max: new(512)}
+	v.Meta.Task = "faq_answer"
+	v.Meta.Prompt = g.prompt
+	if dec.Decode(&v) != nil || v.Stream == nil || v.Meta == nil || v.Meta.Scope == nil || v.Meta.Max == nil {
+		return request{}, false
+	}
+	q := request{Messages: v.Messages, Stream: *v.Stream, Meta: v.Meta.metadata}
+	q.Meta.Scope = *v.Meta.Scope
+	q.Meta.Max = *v.Meta.Max
+	return q, q.valid(g.eval)
 }
 
 var profiles = []string{"rule", "all_cheap", "all_strong", "keyword", "context", "history", "multi_signal", "no_keyword", "no_history", "no_context"}
@@ -107,7 +155,7 @@ func (q request) length() int64 {
 	return n
 }
 func (q request) valid(eval bool) bool {
-	if eval && !evalID.MatchString(q.Meta.Scope) {
+	if strings.TrimSpace(q.Meta.Scope) == "" || strings.ContainsRune(q.Meta.Scope, 0) || eval && !evalID.MatchString(q.Meta.Scope) {
 		return false
 	}
 	if q.Messages == nil || q.Meta.Max < 1 || q.Meta.Max > 4096 {

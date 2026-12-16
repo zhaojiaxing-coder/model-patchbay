@@ -7,7 +7,7 @@ pg-stop:
 	./scripts/dev-postgres.sh stop
 
 gateway-install:
-	cd services/gateway && python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+	cd services/gateway && python3 -m venv .venv && .venv/bin/pip install -e ".[dev,worker]"
 
 gateway-test:
 	cd services/gateway && .venv/bin/pytest -q

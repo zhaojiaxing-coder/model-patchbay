@@ -155,3 +155,35 @@ func TestCancel(t *testing.T) {
 		t.Fatal(b, e)
 	}
 }
+
+// ChatMessage.content is required. Explicit null must not select a default
+// budget or output limit. None of these requests may reach a provider.
+func TestInvalidChatNeverReserves(t *testing.T) {
+	g, scope := fixture(t)
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"unexpected"}}]}`)
+	}))
+	defer up.Close()
+	g.models["cheap"] = model{Name: "cheap", URL: up.URL}
+	for _, body := range []string{
+		`{"messages":[{"role":"user"}]}`,
+		`{"messages":[{"role":"user","content":null}]}`,
+		`{"messages":[{"role":"user","content":"ok"}],"metadata":null}`,
+		`{"messages":[{"role":"user","content":"ok"}],"stream":null}`,
+		`{"messages":[{"role":"user","content":"ok"}],"metadata":{"scope":null}}`,
+		`{"messages":[{"role":"user","content":"ok"}],"metadata":{"scope":"bad\u0000scope"}}`,
+		`{"messages":[{"role":"user","content":"ok"}],"metadata":{"max_output_tokens":null}}`,
+	} {
+		w := httptest.NewRecorder()
+		g.routes().ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
+		if w.Code != 400 {
+			t.Errorf("%s: status %d", body, w.Code)
+		}
+	}
+	totals, err := g.store.Totals(t.Context(), []string{scope})
+	if err != nil || calls.Load() != 0 || totals.Attempts != 0 || totals.Actual != 0 || totals.Reserved != 0 {
+		t.Fatal(calls.Load(), totals, err)
+	}
+}

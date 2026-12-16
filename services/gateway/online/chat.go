@@ -15,13 +15,9 @@ import (
 )
 
 func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
-	var q request
-	q.Meta.Scope = g.scope
-	q.Meta.Max = 512
-	q.Meta.Task = "faq_answer"
-	q.Meta.Prompt = g.prompt
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
-	if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF || !q.valid(g.eval) {
+	q, ok := g.decodeChat(dec)
+	if !ok || dec.Decode(new(any)) != io.EOF {
 		reply(w, 400, object{"detail": "invalid chat request"})
 		return
 	}
