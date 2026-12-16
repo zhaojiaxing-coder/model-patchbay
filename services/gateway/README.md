@@ -6,7 +6,15 @@ PostgreSQL budget ledger, Trace, static task routing.
 M2: SSE streaming, first-content commit point, one pre-content fallback,
 mid-stream incomplete, client cancellation, usage/unknown handling.
 
-## Request lifecycle
+## Online gateway
+
+Run **make gateway-run** from the repository root. See [Docker, evaluation and rollback](../../docs/go-gateway.md) for required environment variables.
+The Go HTTP entry point is [online/main.go](online/main.go).
+[chat.go](online/chat.go) coordinates reservation, outbound admission, stream commitment
+and finalization. [The ledger](online/internal/ledger) uses the existing PostgreSQL
+schema. The Python service below is retained for parity testing and rollback.
+
+## Python reference lifecycle
 
 [Backend architecture and source map](../../docs/01-architecture.md)
 
@@ -58,14 +66,14 @@ Use the ID to inspect attempt 1. Its Trace may be absent.
 
 cd services/gateway
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ".[dev,worker]"
 # Use an existing dedicated PostgreSQL test database.
 GATEWAY_TEST_DATABASE_URL=postgresql://$USER@127.0.0.1:55432/model_patchbay_gateway_test \
   .venv/bin/pytest -q
 .venv/bin/ruff check app tests
 ```
 
-## Run
+## Run the reference only
 
 ```bash
 cd services/gateway

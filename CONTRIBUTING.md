@@ -4,12 +4,14 @@
 
 ## 本地环境
 
+默认入口为 [Go 网关](docs/go-gateway.md)。下面的 Python 服务用于协议对照与回退。
+
 ```bash
 ./scripts/dev-postgres.sh start
 
 cd services/gateway
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ".[dev,worker]"
 ```
 
 国内网络可先 `source scripts/mirrors.sh`，再安装依赖。

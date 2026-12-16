@@ -11,18 +11,20 @@ flowchart TD
     UI[React 聊天页与网关面板] -->|HTTP / SSE| Java[Spring Boot 业务服务]
     Java -->|认领、完成、重放| DB[(业务 PostgreSQL)]
     Java -->|仅 FAQ 候选| FAQ[本地 Lucene 索引]
-    Java -->|有资料的回答或查询 Trace| GW[FastAPI 网关]
+    Java -->|有资料的回答或查询 Trace| GW[Go 网关]
     GW -->|预留、结算、幂等、Trace| Ledger[(账本 PostgreSQL)]
     GW -->|逐次预留成功后| Model[Provider 适配器]
 ```
 
-Java 决定一次对话该做什么。Python 决定一次模型调用如何路由、计费和结束。前端经 Java 的 `/api/traces/{requestId}` 查询网关，只保留最近请求 ID。业务库与账本库各自提交，跨服务没有分布式事务。评测工具另有离线入口，见第 8 节。
+Java 决定一次对话该做什么。Go 决定一次模型调用如何路由、计费和结束。前端经 Java 的 `/api/traces/{requestId}` 查询网关，只保留最近请求 ID。业务库与账本库各自提交，跨服务没有分布式事务。评测工具另有离线入口，见第 8 节。
 
 ## 2. 从需求定位代码
 
 包目录、依赖方向、接口取舍与自动检查见[后端代码结构](15-code-structure.md)。
 
-### 2.1 Python 网关
+### 2.1 Go 在线网关与 Python 参考实现
+
+[Go 入口](../services/gateway/online/main.go) 与[请求生命周期](../services/gateway/online/chat.go) 是当前在线路径。下表保留 Python 对照。
 
 | 要改什么 | 先读哪里 | 需要保持的边界 |
 |---|---|---|
@@ -181,7 +183,7 @@ Java 决定一次对话该做什么。Python 决定一次模型调用如何路�
 两条入口复用 JSONL 样本和基础评分。运行命令见[评测说明](../services/gateway/eval/README.md)。
 
 - [BusinessRunner](../services/gateway/eval/business.py) 逐轮调用 Spring Boot 普通消息 API，回读已提交快照、会话、工单和网关 Trace。Java 负责检索与动作。期望动作、证据和工单标注只用于评分。转人工后停止发送，报告单列跳过轮数。
-- [EvalRunner](../services/gateway/eval/runner.py) 用 Python 规则与 ASGI 客户端对照网关档位。它不验证 Java 的检索结果或业务副作用。
+- [EvalRunner](../services/gateway/eval/runner.py) 通过独立 HTTP 实例对照 Go 网关档位。它不验证 Java 的检索结果或业务副作用。
 
 两种 runner 接受 run ID，默认新建随机 ID；同一 run ID 下以样本及配置指纹锁定输入，输出路径不改变任务身份。网关复用会话 scope 和逐轮幂等键，业务服务以 session 创建幂等键恢复原会话，turn 键由 run、conversation、turn 推导。失败时停在失败轮，重跑依靠已提交快照重建历史。不同 run ID 创建隔离预算与业务会话。两者输出 Markdown 和 JSON。严格业务回归与探索性样本分开执行。多信号路由、人工盲评与 CI 质量门禁仍是[评测目标](02-evaluation.md)。
 
@@ -209,7 +211,7 @@ Java 决定一次对话该做什么。Python 决定一次模型调用如何路�
 
 ## 11. 已定决策（ADR 摘要）
 
-- **ADR-001**：网关用 Python FastAPI；业务服务用 Java Spring Boot；前端用 TS。
+- **ADR-001**：在线网关用 Go，Python 保留评测和参考实现；业务服务用 Java Spring Boot；前端用 TS。
 - **ADR-002**：不做纯网关，绑定智能客服业务；业务只是 workload，差异化在网关。
 - **ADR-003**：MVP 差异化 A+B+C，D 支撑；E/F/G 后置。
 - **ADR-004**：工单规则 B：普通对话不建单；明确业务办理建单；低置信度/无法解决建草稿工单。

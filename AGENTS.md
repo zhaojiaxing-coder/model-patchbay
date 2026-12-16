@@ -31,8 +31,10 @@ Model Patchbay 是面向智能客服的 LLM 网关：
 ## 3. 目录与职责
 
 ```text
-services/gateway/   Python FastAPI 网关（LLM 控制面）
-services/business/  Java Spring Boot 业务服务（后续）
+services/gateway/online/  Go 在线网关及隔离评测实例
+services/gateway/eval/    Python 评测与 Worker
+services/gateway/app/     Python 参考实现和回退入口
+services/business/  Java Spring Boot 业务服务
 frontend/           React + TS（后续）
 docs/               需求、架构、评测、开源选型、面试、规范
 scripts/            本地 Postgres、镜像 fallback
@@ -40,7 +42,7 @@ scripts/            本地 Postgres、镜像 fallback
 
 ## 4. 设计边界（必须遵守）
 
-- **所有 LLM 调用走 Python 网关**；Java 业务服务不得直接调用 Provider。
+- **所有在线 LLM 调用走 Go 网关**；Java 业务服务不得直接调用 Provider。
 - **Java 侧不使用 LangChain4j `ChatLanguageModel` / `ChatMemory` / tool calling 编排**；LangChain4j 只允许用于 FAQ 文档入库、chunking、embedding、pgvector 检索、可选 rerank。
 - **tool calling 只做跨 Provider 归一化**，网关不执行工具、不做沙箱。
 - **M1 只做非流式**；SSE 属于 M2，不要在 M1 代码里临时拼接。
@@ -59,7 +61,11 @@ scripts/            本地 Postgres、镜像 fallback
 
 ## 6. 代码质量
 
-### Python 网关
+### Go 在线网关
+
+- 入口和测试矩阵见 docs/go-gateway.md。普通与评测实例共用路由、流式和账本实现。
+
+### Python 参考网关
 
 - Python 3.12，完整类型标注；Pydantic 模型做边界校验。
 - 金额只使用整数微单位（micros）；禁止在账本里用 float。

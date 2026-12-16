@@ -13,7 +13,35 @@ gateway-test:
 	cd services/gateway && .venv/bin/pytest -q
 
 gateway-lint:
-	cd services/gateway && .venv/bin/ruff check app tests
+	cd services/gateway && .venv/bin/ruff check app tests eval
 
-gateway-run:
+COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo docker compose; else echo docker-compose; fi)
+GATEWAY_IMAGE ?= model-patchbay-gateway:local
+GO_IMAGE ?= golang:1.26-bookworm
+GOPROXY ?= https://proxy.golang.org,direct
+GATEWAY_COMPOSE = GATEWAY_IMAGE=$(GATEWAY_IMAGE) $(COMPOSE) -f docker-compose.gateway.yml
+
+.PHONY: gateway-image gateway-eval gateway-stop gateway-reference gateway-go-test
+
+gateway-image:
+	docker build --build-arg GO_IMAGE=$(GO_IMAGE) --build-arg GOPROXY=$(GOPROXY) -t $(GATEWAY_IMAGE) services/gateway/online
+
+gateway-run: gateway-image
+	$(GATEWAY_COMPOSE) up -d --wait gateway
+
+gateway-eval: gateway-image
+	@: "$${GATEWAY_EVAL_TOKEN:?set an evaluation-only token}"
+	$(GATEWAY_COMPOSE) --profile eval up -d --wait evaluation
+
+gateway-stop:
+	$(GATEWAY_COMPOSE) --profile eval down
+
+gateway-go-test:
+	@: "$${GATEWAY_TEST_DATABASE_URL:?set the dedicated gateway database URL reachable inside Docker}" \
+	   "$${OUTBOUND_TEST_REDIS_URL:?set the test Redis URL reachable inside Docker}"
+	docker run --rm -v "$(CURDIR)/services/gateway/online:/src:ro" -w /src \
+	  -e GOPROXY=$(GOPROXY) -e GATEWAY_TEST_DATABASE_URL -e OUTBOUND_TEST_REDIS_URL \
+	  $(GO_IMAGE) sh -ec 'go vet ./... && go test -race ./...'
+
+gateway-reference:
 	cd services/gateway && .venv/bin/uvicorn app.main:create_app --factory --reload --port 8000

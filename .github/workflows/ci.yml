@@ -20,19 +20,51 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
     defaults:
       run:
         working-directory: services/gateway
+    env:
+      GATEWAY_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/model_patchbay
+      OUTBOUND_TEST_REDIS_URL: redis://127.0.0.1:6379/5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/gateway/online/go.mod
+          cache-dependency-path: services/gateway/online/go.sum
       - name: Install
-        run: pip install -e ".[dev]"
-      - name: Lint
-        run: ruff check app tests
-      - name: Test
-        run: pytest -q
-        env:
-          GATEWAY_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/model_patchbay
+        run: pip install -e ".[dev,worker]"
+      - name: Lint and test Go
+        working-directory: services/gateway/online
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+          go build -o "$RUNNER_TEMP/gateway" .
+      - name: Test HTTP parity, evaluation and the reference
+        run: |
+          ruff check app tests eval
+          export PGPASSWORD=postgres
+          for db in reference online evaluation; do
+            createdb -h 127.0.0.1 -U postgres "$db"
+          done
+          export GATEWAY_EVAL_TOKEN="$(openssl rand -hex 24)"
+          export GO_URL=http://127.0.0.1:18000 REFERENCE_URL=http://127.0.0.1:18002
+          export EVAL_GATEWAY_URL=http://127.0.0.1:18001
+          db=postgresql://postgres@127.0.0.1:5432
+          GATEWAY_DATABASE_URL=$db/online GATEWAY_ADDR=127.0.0.1:18000 "$RUNNER_TEMP/gateway" &
+          GATEWAY_DATABASE_URL=$db/evaluation GATEWAY_ADDR=127.0.0.1:18001 GATEWAY_EVAL_MODE=true "$RUNNER_TEMP/gateway" &
+          GATEWAY_DATABASE_URL=$db/reference uvicorn app.main:create_app --factory --port 18002 &
+          for url in "$GO_URL" "$EVAL_GATEWAY_URL" "$REFERENCE_URL"; do
+            curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$url/health"
+          done
+          TEST_GATEWAY_PARITY=1 TEST_GO_EVAL=1 pytest -q
+          python -m eval.matrix
+          python -c 'import json; m=json.load(open("eval/reports/matrix.json")); assert len(m["runs"]) == 10 and all(len(group)==3 and all(r["complete"] for r in group) for group in m["runs"].values())'
