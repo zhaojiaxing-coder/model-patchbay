@@ -102,3 +102,49 @@ cd services/gateway
 4. 按 `source + template_family + 原始会话族` 分组切分 70/30；
 5. 关键动作（工单/转人工/无法解决）尽量达到 n ≥ 30，不足则标探索性；
 6. 不为了接近 80 段重复同一模板。
+
+## 离线路由优化（`eval.optimize` & `eval.evidence`）
+
+`eval.optimize` 离线读取真实配对评测证据与独立人工盲评，在 `dev` 上比较网关支持的 `ROUTING_PROFILE`（包括 `rule`、`all_cheap`、`all_strong` 及规则信号组合），在满足质量与 P95 延迟约束的前提下按真实总费用（整数 micros）选出唯一候选，并在 `holdout` 上做**单次**独立验证。**只输出可人工采用的 `ROUTING_PROFILE` 建议，禁止自动上线。**
+
+### 检查当前 Fake matrix.json（必然 `retain_static`）
+
+```bash
+cd services/gateway
+.venv/bin/python -m eval.optimize --evidence eval/reports/matrix.json
+```
+
+由于 `eval/reports/matrix.json` 使用 `FakeProvider`、`quality=unavailable`、缺少 `dev` 划分、缺少延迟与独立盲评，CLI 会返回 `decision=retain_static`、`recommended_profile=rule` 并列出明确原因。
+
+### 导出真实评测证据（复用 `EvalRunner` / `remote` / `TurnResult`）
+
+`eval.evidence` 提供脱敏证据导出方法（不会自动调用付费模型，也不改动只允许 FakeProvider 的 `eval.matrix`）：
+
+- `build_run_record(results, profile=..., run_id=..., runtime=..., totals=...)`：把 `EvalRunner` 产出的 `ConversationResult`/`TurnResult` 与 `remote.totals()` 转为脱敏 `RunRecord`（丢弃 `text`/`response`/`ticket_fields` 等隐私字段，费用转为整数 micros）。
+- `collect_split_evidence(...)` / `export_evidence(...)`：要求 `remote.provider_mode(runtime) == "real"` 且 `repeats >= 3`，按配置指纹锁定模型池、价格、Prompt 与数据集清单。
+
+### 导入真实评测数据与独立人工盲评
+
+在 `services/gateway` 运行优化器：
+
+```bash
+.venv/bin/python -m eval.optimize \
+  --evidence path/to/real-evidence.json \
+  --blind-review path/to/blind-review.json \
+  --output eval/reports/optimize-report.md
+```
+
+开发集默认门槛为回答正确率至少 0.80，P95 不超过 3000 ms。有相应标注时，引用支持率至少 0.80，草稿可接受率至少 0.70，漏升级率至多 0.10，误升级率至多 0.15。这些是可通过 `--help` 查看和调整的实验参数。应在看留出集之前确定门槛。任一分区不足 30 个会话时，报告标记为探索性。调用方负责核实标注独立性和模型来源，程序无法鉴别伪造的标注或兼容接口背后的真实模型。
+
+`export_evidence` 会发出模型请求。只有在专用评测实例、预算和数据授权已确认后才运行。它会计算样本摘要，保留会话 ID、模板族、来源类型和每轮请求 ID。盲评应先对匿名回复进行，之后再按运行 ID 和策略关联评分。每轮都要有明确的用量和账本记录，每段会话都需给出 `answer_correct`。开发集和留出集不得共享模板族或会话 ID。全为合成样本的分区不能用于推荐。已结算金额包含超额，不能再加一次超额。
+
+主要输入字段和判定条件如下。
+
+- **真实评测证据（`p5_eval_evidence_v1`）**：
+  - `provider_mode="real"`（`runtime.models` 不含 `FakeProvider`），所有 run 共享一致的模型池、价格、Prompt、币种与 `runtime_fingerprint`；
+  - `splits.dev` 与 `splits.holdout` 会话与 `template_family` 严格互斥；
+  - 每个被比较 profile 至少 3 次独立 `run_id`（禁止重复 `run_id`），`complete=true`、`errors=[]`、`reserved_micros=0`、`unknown_count=0`、`cost_known=true`、`trace_status="ok"`，且按会话完全对齐与覆盖。
+- **独立人工盲评（`p5_blind_review_v1`，JSON 或 JSONL）**：
+  - 字段：`split`、`profile`、`run_id`、`conversation_id`、`blind: true`、`label_source`（仅接受 `human_blind_review` / `independent_human` / `human_annotation` / `dual_human_adjudicated`，拒绝 `manual_seed`、`policy` 等同源标签）、`annotator_id`、`answer_correct`（及可选 `citation_supported`、`draft_acceptance`、`expected_action`/`observed_action`）。
+  - 输入与输出均禁止出现原文、回复或密钥字段（如 `text`、`response`、`api_key`、`token`）。
+- **保守回退**：任一约束或完整性检查未通过（包括假数据、未知用量、样本未对齐、缺盲评、同源标签或 `holdout` 单次验证失败），一律返回 `retain_static`（`ROUTING_PROFILE=rule`），不会在 `holdout` 上反复重选。
