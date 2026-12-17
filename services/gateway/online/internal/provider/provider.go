@@ -240,16 +240,16 @@ func readSSEResponse(body io.Reader, res Result, emit EmitFunc, resetIdle func()
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	for scanner.Scan() {
 		resetIdle()
-		line, ok := strings.CutPrefix(strings.TrimSpace(scanner.Text()), "data:")
+		line, ok := bytes.CutPrefix(bytes.TrimSpace(scanner.Bytes()), []byte("data:"))
 		if !ok {
 			continue
 		}
-		line = strings.TrimSpace(line)
-		if line == "[DONE]" {
+		line = bytes.TrimSpace(line)
+		if bytes.Equal(line, []byte("[DONE]")) {
 			return res, nil
 		}
 		var data upstreamReply
-		if json.Unmarshal([]byte(line), &data) != nil {
+		if json.Unmarshal(line, &data) != nil {
 			return res, ErrProvider
 		}
 		res.parseUsage(data.Usage)

@@ -21,7 +21,7 @@ GO_IMAGE ?= golang:1.26-bookworm
 GOPROXY ?= https://proxy.golang.org,direct
 GATEWAY_COMPOSE = GATEWAY_IMAGE=$(GATEWAY_IMAGE) $(COMPOSE) -f docker-compose.gateway.yml
 
-.PHONY: gateway-image gateway-eval gateway-stop gateway-reference gateway-go-test
+.PHONY: gateway-image gateway-eval gateway-stop gateway-reference gateway-go-test gateway-go-unit
 
 gateway-image:
 	docker build --build-arg GO_IMAGE=$(GO_IMAGE) --build-arg GOPROXY=$(GOPROXY) -t $(GATEWAY_IMAGE) services/gateway/online
@@ -35,6 +35,10 @@ gateway-eval: gateway-image
 
 gateway-stop:
 	$(GATEWAY_COMPOSE) --profile eval down
+
+gateway-go-unit:
+	docker run --rm --network none -v "$(CURDIR)/services/gateway/online:/src:ro" -w /src \
+	  -e GOPROXY=off $(GO_IMAGE) go test -race -v ./internal/routing ./internal/provider
 
 gateway-go-test:
 	@: "$${GATEWAY_TEST_DATABASE_URL:?set the dedicated gateway database URL reachable inside Docker}" \
@@ -58,3 +62,7 @@ backend-test:
 
 business-test:
 	cd services/business && mvn -q test
+
+.PHONY: gateway-go-bench gateway-go-profile gateway-go-load gateway-go-drill
+gateway-go-bench gateway-go-profile gateway-go-load gateway-go-drill:
+	@GO_IMAGE="$(GO_IMAGE)" GOPROXY="$(GOPROXY)" bash scripts/gateway-lab.sh $(@:gateway-go-%=%)
