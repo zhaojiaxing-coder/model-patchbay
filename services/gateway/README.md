@@ -9,7 +9,9 @@ mid-stream incomplete, client cancellation, usage/unknown handling.
 ## Online gateway
 
 Run **make gateway-run** from the repository root. See [Docker, evaluation and rollback](../../docs/go-gateway.md) for required environment variables.
-The Go HTTP entry point is [online/main.go](online/main.go).
+The Go module starts in [online/main.go](online/main.go). Run `make gateway-go-unit`
+at the repository root to try the [routing and pricing](online/internal/routing/)
+and [provider streaming](online/internal/provider/) tests in Docker without a database.
 [chat.go](online/chat.go) coordinates reservation, outbound admission, stream commitment
 and finalization. [The ledger](online/internal/ledger) uses the existing PostgreSQL
 schema. The Python service below is retained for parity testing and rollback.

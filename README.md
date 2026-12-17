@@ -1,6 +1,6 @@
 # Model Patchbay
 
-[Go 网关启动、评测与回退](docs/go-gateway.md) · [后端代码结构与依赖约束](docs/15-code-structure.md)
+[Go 源码](services/gateway/online/) · [从一次请求学 Go 网关](docs/go-gateway.md#从一次请求学-go-网关) · [启动、评测与回退](docs/go-gateway.md) · [后端代码结构与依赖约束](docs/15-code-structure.md)
 
 **模型配线板** — 面向智能客服的评测驱动 LLM 网关：**评测驱动路由、流式故障降级、调用成本对账**。
 

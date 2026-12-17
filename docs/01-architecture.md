@@ -24,7 +24,7 @@ Java 决定一次对话该做什么。Go 决定一次模型调用如何路由、
 
 ### 2.1 Go 在线网关与 Python 参考实现
 
-[Go 入口](../services/gateway/online/main.go) 与[请求生命周期](../services/gateway/online/chat.go) 是当前在线路径。下表保留 Python 对照。
+[Go 入口](../services/gateway/online/main.go) 注册 HTTP 路由。[chat.go](../services/gateway/online/chat.go) 协调[入站校验](../services/gateway/online/inbound.go)、[模型选档与计价](../services/gateway/online/internal/routing/)、[账本](../services/gateway/online/internal/ledger/)和[上游调用](../services/gateway/online/internal/provider/)。下表保留 Python 对照。
 
 | 要改什么 | 先读哪里 | 需要保持的边界 |
 |---|---|---|
@@ -139,7 +139,7 @@ Java 决定一次对话该做什么。Go 决定一次模型调用如何路由、
 
 ## 7. 路由、回退与成本
 
-当前生产路径按任务静态选择档位，只有评测模式接受 `force_tier`。普通请求没有自动回退。下列多信号路由、总时限和供应商级对账是目标，现有服务尚未实现完整闭环。
+Go 网关默认按任务选档。部署时可用 `ROUTING_PROFILE` 选择策略，包括按用户最近两轮的关键词和全部用户消息长度升级。只有评测模式接受请求里的 `force_tier` 和 `route_profile`。非流式请求没有自动回退。下面列出更完整的目标特征和策略。
 
 ### 7.1 路由特征（目标）
 
@@ -159,7 +159,7 @@ Java 决定一次对话该做什么。Go 决定一次模型调用如何路由、
 
 ### 7.3 流式语义（提交点）
 
-- 在发送首个**文本或工具增量**前锁定本次尝试；此前且总时限内允许一次回退；
+- 首段非空文本或非空工具参数会锁定当前尝试。仅收到工具名称时，上游报错仍允许回退一次。
 - 锁定后进入 `STREAMING`，再失败一律 `FAILED`，标记 `incomplete=true`，不拼接第二个模型；
 - 正常结束发送终帧（`event: done` + `finish_reason`）；**缺少成功终帧视为断流**；
 - 客户端断开：`CANCELLED`，逐跳取消上游、限时关闭连接，流终态只提交一次；
