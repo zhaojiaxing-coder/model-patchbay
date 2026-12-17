@@ -1,6 +1,6 @@
 # Model Patchbay
 
-[后端代码结构与依赖约束](docs/15-code-structure.md)
+[Go 网关启动、评测与回退](docs/go-gateway.md) · [后端代码结构与依赖约束](docs/15-code-structure.md)
 
 **模型配线板** — 面向智能客服的评测驱动 LLM 网关：**评测驱动路由、流式故障降级、调用成本对账**。
 
@@ -26,7 +26,7 @@ TS 前端（聊天页 + 网关面板）
         |
 Java 业务服务（会话、Lucene FAQ、工单、无资料追问和转人工）
         |
-Python FastAPI 网关（路由、流式、回退、成本、Trace、评测）
+Go 网关（路由、流式、回退、成本、Trace）
         |
 Provider A（便宜） / Provider B（强）
 ```
@@ -35,7 +35,7 @@ Provider A（便宜） / Provider B（强）
 
 在[八项迭代路线图](docs/00-requirements.md#12-后续迭代路线图)查看当前状态和验收记录。每项的实施顺序、故障演练和交付标准见[八项实施与验收计划](docs/16-iteration-plan.md)。
 
-本地链路支持 CLI 和异步任务两种入口。桌面网页只访问 Java，模型生成统一通过 Python 网关。启动命令、验收边界与报告见[本地验收](docs/evidence/README.md)。[故障记录](docs/evidence/faults.md)覆盖队列重投和索引续建。
+本地链路支持 CLI 和异步任务两种入口。桌面网页只访问 Java，模型生成统一通过 Go 网关。启动命令、验收边界与报告见[本地验收](docs/evidence/README.md)。[故障记录](docs/evidence/faults.md)覆盖队列重投和索引续建。
 
 ### 系统全景与可观测性
 
@@ -43,7 +43,7 @@ Provider A（便宜） / Provider B（强）
 flowchart LR
     UI[React 桌面网页] --> BIZ[Java 业务服务]
     BIZ --> BDB[(业务 PostgreSQL / pgvector)]
-    BIZ -->|HTTP / SSE| GW[Python 网关]
+    BIZ -->|HTTP / SSE| GW[Go 网关]
     GW --> LDB[(账本 PostgreSQL)]
     GW -->|限流与熔断| R[(Redis)]
     GW --> P[Provider]
@@ -71,11 +71,11 @@ flowchart LR
     Q1 --> EW[Python 评测 Worker]
     Q2 --> KW[Java 索引 Worker]
     EW -->|领取与进度| API
-    EW -->|网关对照| ASGI[进程内网关]
+    EW -->|网关对照| EVAL[独立 Go 评测网关]
     EW -->|业务回放| CHAT[Java 会话 API]
     CHAT --> GW[网关 HTTP API]
     GW --> LEDGER[(账本)]
-    ASGI --> LEDGER
+    EVAL --> EDB[(隔离评测账本)]
     KW --> DB
     RELAY -->|重试耗尽事件| DLQ[独立死信队列]
     Q1 -.坏消息.-> DLQ

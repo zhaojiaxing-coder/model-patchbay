@@ -14,9 +14,7 @@ import httpx
 import psycopg
 
 from app.config import settings
-from app.main import build_providers
-from app.providers import FakeProvider
-from eval import worker
+from eval import remote, worker
 from eval.identity import digest
 
 
@@ -157,7 +155,7 @@ if __name__ == "__main__":
         and worker.API == "http://127.0.0.1:18084"
         and os.getenv("EVAL_MQ_HOST", "127.0.0.1") == "127.0.0.1"
         and os.getenv("EVAL_MQ_PORT") == "5684"
-        and all(isinstance(p, FakeProvider) for p in build_providers().values())
+        and remote.provider_mode(remote.runtime()) == "fake"
     ):
         raise SystemExit(
             "Requires isolated local FakeProvider and dedicated drill broker"

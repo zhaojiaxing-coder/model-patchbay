@@ -1,0 +1,65 @@
+name: patchbay-gateway
+services:
+  ledger:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    environment:
+      POSTGRES_USER: patchbay
+      POSTGRES_DB: gateway
+      POSTGRES_PASSWORD: ${GATEWAY_DB_PASSWORD:?export GATEWAY_DB_PASSWORD}
+    volumes:
+      - gateway-ledger:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "patchbay", "-d", "gateway"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  gateway:
+    image: ${GATEWAY_IMAGE:-model-patchbay-gateway:local}
+    depends_on:
+      ledger:
+        condition: service_healthy
+    environment:
+      PGUSER: patchbay
+      PGPASSWORD: ${GATEWAY_DB_PASSWORD}
+      GATEWAY_DATABASE_URL: postgresql://ledger/gateway
+      GATEWAY_BUSINESS_BUDGET: ${GATEWAY_BUSINESS_BUDGET:-5.00}
+      GATEWAY_DEFAULT_BUDGET: ${GATEWAY_DEFAULT_BUDGET:-1.00}
+      ROUTING_PROFILE: ${ROUTING_PROFILE:-rule}
+      OUTBOUND_REDIS_URL: ${OUTBOUND_REDIS_URL:-}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8000}:8000"
+
+  eval-ledger:
+    profiles: [eval]
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    environment:
+      POSTGRES_USER: patchbay
+      POSTGRES_DB: evaluation
+      POSTGRES_PASSWORD: ${GATEWAY_DB_PASSWORD}
+    volumes:
+      - eval-ledger:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "patchbay", "-d", "evaluation"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  evaluation:
+    profiles: [eval]
+    image: ${GATEWAY_IMAGE:-model-patchbay-gateway:local}
+    depends_on:
+      eval-ledger:
+        condition: service_healthy
+    environment:
+      PGUSER: patchbay
+      PGPASSWORD: ${GATEWAY_DB_PASSWORD}
+      GATEWAY_DATABASE_URL: postgresql://eval-ledger/evaluation
+      GATEWAY_EVAL_MODE: "true"
+      GATEWAY_EVAL_TOKEN: ${GATEWAY_EVAL_TOKEN:-}
+    ports:
+      - "127.0.0.1:${EVAL_GATEWAY_PORT:-18001}:8000"
+volumes:
+  gateway-ledger:
+  eval-ledger:

@@ -3,14 +3,11 @@
 import hashlib
 import json
 import os
-from dataclasses import asdict
 from pathlib import Path
 
 from app.config import settings
-from app.main import build_providers
-from app.routing.pricing import price_for
-from app.routing.router import build_catalog
 
+from . import remote
 from .identity import digest, validate_samples
 from .run import load_conversations
 
@@ -19,24 +16,8 @@ DATA = {"seed": ROOT / "datasets/seed", "business_contracts": ROOT / "datasets/b
 
 
 def catalog() -> dict:
-    providers = build_providers()
-    runtime = {
-        "executor": digest(*[p.read_text() for p in sorted(ROOT.glob("*.py"))]),
-        "router": digest(
-            *[p.read_text() for p in sorted((ROOT.parent / "app/routing").glob("*.py"))]
-        ),
-        "prompt": settings.default_prompt_version,
-        "currency": settings.currency,
-        "models": {
-            k: {
-                "model": m.model,
-                "price": asdict(price_for(k, m.model)),
-                "provider": type(providers[k]).__name__,
-                "endpoint": digest(getattr(providers[k], "base_url", None)),
-            }
-            for k, m in build_catalog().items()
-        },
-    }
+    runtime = remote.runtime()
+    runtime["executor"] = digest(*[p.read_text() for p in sorted(ROOT.glob("*.py"))])
     kb = ROOT.parents[1] / "business/src/main/resources/faq/knowledge.tsv"
     result = {
         "gateway_compare": runtime,

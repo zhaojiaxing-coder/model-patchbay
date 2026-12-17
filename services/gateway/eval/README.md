@@ -1,6 +1,6 @@
 # 业务回放与网关对照
 
-业务回放通过 Java HTTP API 观测真实动作。网关对照在进程内固定档位或使用 Python 规则。两者复用样本格式与评分函数。
+业务回放通过 Java HTTP API 观测真实动作。网关对照通过 HTTP 调用[独立 Go 实例](../../../docs/go-gateway.md)，运行前设置 GATEWAY_EVAL_TOKEN 和 EVAL_GATEWAY_URL。两者复用样本格式与评分函数。
 
 **80 只是初始估计，不是目标。** 数据集按真实+主流客服场景覆盖决定；当前 seed 只有 22 段，结论一律视为探索性。
 
@@ -55,7 +55,7 @@ cd services/gateway
 `--profile` 可选：`rule`、`all_cheap`、`all_strong`、`multi_signal`。
 
 - `all_cheap` / `all_strong` 通过 eval-only `force_tier` 固定模型，用于基线对比；
-- `force_tier` 只在 `create_app(eval_mode=True)` 下生效，生产默认忽略；
+- `force_tier` 只在开启 GATEWAY_EVAL_MODE 的独立实例生效，生产默认忽略；
 - 真实 Provider 通过 `GATEWAY_CHEAP_*` / `GATEWAY_STRONG_*` 环境变量接入；未配置时使用 FakeProvider。
 
 ## 网关对照的 FakeProvider 冒烟模式

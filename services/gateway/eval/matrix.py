@@ -3,17 +3,12 @@
 import asyncio
 import json
 import random
-from contextlib import closing
 from pathlib import Path
 from statistics import mean, stdev
 
-from app.config import settings
-from app.ledger import Ledger
 from app.ledger.money import to_micros
-from app.main import build_providers, create_app
-from app.providers import FakeProvider
-from app.routing.router import PROFILES
 
+from . import remote
 from .catalog import DATA, catalog
 from .identity import digest
 from .policy import RulePolicy
@@ -28,70 +23,48 @@ def paired_interval(deltas: list[float]) -> list[float]:
 
 
 async def simulate() -> dict:
-    providers = build_providers()
-    if not all(isinstance(p, FakeProvider) for p in providers.values()):
+    manifest = await asyncio.to_thread(catalog)
+    runtime = manifest["gateway_compare"]
+    if remote.provider_mode(runtime) != "fake":
         raise ValueError("Simulation requires FakeProvider for both tiers")
     samples = load_conversations(DATA["seed"], "holdout")
-    manifest = catalog()
     planned = sum(len(s.user_turns) for s in samples)
     runs = {}
-    with closing(Ledger(settings.database_url)) as ledger:
-        app = create_app(ledger=ledger, providers=providers, eval_mode=True)
-        try:
-            for profile in PROFILES:
-                group = []
-                for _ in range(3):
-                    runner = EvalRunner(
-                        app=app, ledger=ledger, policy=RulePolicy(), profile=profile
-                    )
-                    results = await runner.run(samples)
-                    turns = [t for r in results for t in r.turns]
-                    errors = [t.request_id for t in turns if t.error or t.trace_status != "ok"]
-                    scopes = [
-                        "eval_" + digest("gateway", runner.run_id, s.conversation_id)
-                        for s in samples
-                    ]
-                    with ledger.pool.connection() as conn:
-                        costs = conn.execute(
-                            """
-                            SELECT coalesce(sum(settled_micros),0)::bigint AS actual,
-                            coalesce(sum(overage_micros),0)::bigint AS overage,
-                            count(*) FILTER (WHERE status='UNKNOWN') AS unknown,
-                            count(*) AS attempts FROM attempts WHERE scope=ANY(%s)
-                            """,
-                            (scopes,),
-                        ).fetchone()
-                    reserved = ledger.reserved_total(scopes)
-                    total = sum(to_micros(t.cost) for t in turns)
-                    complete = (
-                        not errors
-                        and len(turns) == planned
-                        and not reserved
-                        and costs["actual"] == total
-                    )
-                    group.append(
-                        dict(
-                            run=runner.run_id,
-                            complete=complete,
-                            errors=errors,
-                            executed=len(turns),
-                            reserved=reserved,
-                            **costs,
-                            strong=sum(t.tier == "strong" for t in turns),
-                            mismatches=[
-                                r.conversation_id
-                                for r in results
-                                if r.predicted_label != r.expected_label
-                            ],
-                            by_conversation={
-                                r.conversation_id: sum(to_micros(t.cost) for t in r.turns)
-                                for r in results
-                            },
-                        )
-                    )
-                runs[profile] = group
-        finally:
-            await app.state.resilience.close()
+    for profile in runtime["profiles"]:
+        group = []
+        for _ in range(3):
+            runner = EvalRunner(runtime=runtime, policy=RulePolicy(), profile=profile)
+            results = await runner.run(samples)
+            turns = [t for r in results for t in r.turns]
+            errors = [t.request_id for t in turns if t.error or t.trace_status != "ok"]
+            scopes = [
+                "eval_" + digest("gateway", runner.run_id, s.conversation_id) for s in samples
+            ]
+            costs = await remote.totals(runtime, scopes)
+            reserved = costs.pop("reserved")
+            costs.pop("oldest")
+            total = sum(to_micros(t.cost) for t in turns)
+            complete = (
+                not errors and len(turns) == planned and not reserved and costs["actual"] == total
+            )
+            group.append(
+                dict(
+                    run=runner.run_id,
+                    complete=complete,
+                    errors=errors,
+                    executed=len(turns),
+                    reserved=reserved,
+                    **costs,
+                    strong=sum(t.tier == "strong" for t in turns),
+                    mismatches=[
+                        r.conversation_id for r in results if r.predicted_label != r.expected_label
+                    ],
+                    by_conversation={
+                        r.conversation_id: sum(to_micros(t.cost) for t in r.turns) for r in results
+                    },
+                )
+            )
+        runs[profile] = group
     stats = {}
     for name, group in runs.items():
         if not all(r["complete"] for r in group + runs["rule"]):
