@@ -131,6 +131,13 @@ func (g *gateway) span(ctx context.Context, name string, start time.Time, attrs 
 	default:
 	}
 }
+
+var exportClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func (g *gateway) export(ctx context.Context, endpoint string) {
 	for {
 		select {
@@ -143,7 +150,7 @@ func (g *gateway) export(ctx context.Context, endpoint string) {
 			req, e := http.NewRequestWithContext(timeout, "POST", endpoint, bytes.NewReader(data))
 			if e == nil {
 				req.Header.Set("Content-Type", "application/json")
-				if resp, e := client.Do(req); e == nil {
+				if resp, e := exportClient.Do(req); e == nil {
 					resp.Body.Close()
 				}
 			}

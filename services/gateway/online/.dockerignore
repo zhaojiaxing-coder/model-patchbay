@@ -7,3 +7,9 @@
 !internal/ledger
 !internal/ledger/*.go
 !internal/ledger/schema.sql
+!internal/provider
+!internal/provider/*.go
+!internal/routing
+!internal/routing/*.go
+*_test.go
+**/*_test.go

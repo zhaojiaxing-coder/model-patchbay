@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"modelpatchbay/gateway/internal/ledger"
+	"modelpatchbay/gateway/internal/provider"
 )
 
 func fixture(t *testing.T) (*gateway, string) {
@@ -48,7 +49,7 @@ func fixture(t *testing.T) (*gateway, string) {
 			}
 		}
 	})
-	return &gateway{store: s, scope: scope, currency: "CNY", profile: "rule", prompt: "v1", models: map[string]model{"cheap": {Name: "fake-cheap"}, "strong": {Name: "fake-strong"}}}, scope
+	return &gateway{store: s, scope: scope, currency: "CNY", profile: "rule", prompt: "v1", models: map[string]provider.Model{"cheap": {Name: "fake-cheap"}, "strong": {Name: "fake-strong"}}}, scope
 }
 func post(g *gateway, scope, text string, stream bool, key string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -56,9 +57,52 @@ func post(g *gateway, scope, text string, stream bool, key string) *httptest.Res
 	if key != "" {
 		meta["idempotency_key"] = key
 	}
-	b, _ := json.Marshal(object{"messages": []message{{"user", text}}, "stream": stream, "metadata": meta})
+	b, _ := json.Marshal(object{"messages": []provider.Message{{Role: "user", Content: text}}, "stream": stream, "metadata": meta})
 	g.routes().ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(string(b))))
 	return w
+}
+
+// Keep the original trace representation. Dropping NUL would merge distinct
+// identifiers such as "v\x001" and "v1" in responses and ledger snapshots.
+func TestTraceTextPreservesIdentifierBoundaries(t *testing.T) {
+	if got := traceText("v\x001"); got != "v\uFFFD1" {
+		t.Fatalf("traceText returned %q", got)
+	}
+}
+
+// Only user messages contribute to routing. The provider still receives and
+// bills for the entire conversation, including system and assistant messages.
+func TestRoutingAndBillingMessageRoles(t *testing.T) {
+	g, scope := fixture(t)
+	g.profile = "multi_signal"
+	body, err := json.Marshal(object{
+		"messages": []provider.Message{
+			{Role: "system", Content: strings.Repeat("字", 100)},
+			{Role: "assistant", Content: "投诉"},
+			{Role: "tool", Content: "一直"},
+			{Role: "user", Content: "你好"},
+		},
+		"metadata": object{"scope": scope, "session_id": scope},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	g.routes().ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(string(body))))
+	var got struct {
+		Metadata struct {
+			Provider string
+			Reason   string `json:"route_reason"`
+		}
+		Usage struct {
+			Input int `json:"prompt_tokens"`
+		}
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+		got.Metadata.Provider != "cheap" || got.Usage.Input != 106/4 ||
+		got.Metadata.Reason != "v1/multi_signal task=faq_answer keyword=0,context=0,history=0 -> tier=cheap" {
+		t.Fatal(w.Body.String())
+	}
 }
 
 // GW-4: no provider splice after content or tool arguments. A partial
@@ -79,7 +123,7 @@ func TestStreamBoundaries(t *testing.T) {
 				fmt.Fprint(w, "data: invalid\n\n")
 			}))
 			defer server.Close()
-			g.models["cheap"] = model{Name: "cheap", URL: server.URL}
+			g.models["cheap"] = provider.Model{Name: "cheap", URL: server.URL}
 			w := post(g, s, "hi", true, "")
 			text := w.Body.String()
 			if w.Code != 200 || strings.Count(text, "event: done") != 1 || strings.Contains(text, "[str") != tc.fallback || strings.Contains(text, `"incomplete":true`) == tc.fallback {
@@ -100,7 +144,7 @@ func TestReplayAndGuard(t *testing.T) {
 		fmt.Fprint(w, `{"model":"test","choices":[{"message":{"content":"hi"}}]}`)
 	}))
 	defer server.Close()
-	g.models["cheap"] = model{Name: "cheap", URL: server.URL}
+	g.models["cheap"] = provider.Model{Name: "cheap", URL: server.URL}
 	if w := post(g, s, "４１１１-1111 1111 1111", false, "k"); w.Code != 422 || w.Header().Get("X-Request-ID") == "" {
 		t.Fatal(w)
 	}
@@ -132,7 +176,7 @@ func TestCancel(t *testing.T) {
 		close(stopped)
 	}))
 	defer up.Close()
-	g.models["cheap"] = model{Name: "cheap", URL: up.URL}
+	g.models["cheap"] = provider.Model{Name: "cheap", URL: up.URL}
 	srv := httptest.NewServer(g.routes())
 	defer srv.Close()
 	resp, e := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(fmt.Sprintf(`{"messages":[{"role":"user","content":"ok"}],"stream":true,"metadata":{"scope":%q,"session_id":%q}}`, s, s)))
@@ -166,7 +210,7 @@ func TestInvalidChatNeverReserves(t *testing.T) {
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"unexpected"}}]}`)
 	}))
 	defer up.Close()
-	g.models["cheap"] = model{Name: "cheap", URL: up.URL}
+	g.models["cheap"] = provider.Model{Name: "cheap", URL: up.URL}
 	for _, body := range []string{
 		`{"messages":[{"role":"user"}]}`,
 		`{"messages":[{"role":"user","content":null}]}`,

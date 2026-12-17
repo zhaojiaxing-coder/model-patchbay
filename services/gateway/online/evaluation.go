@@ -4,46 +4,65 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"regexp"
 	"strings"
+
+	"modelpatchbay/gateway/internal/routing"
 )
 
 // Include the actual compiled routing sources, not a hash of the Python reference.
 //
-//go:embed routing.go provider.go chat.go control.go *.lua internal/ledger/*.go internal/ledger/schema.sql
+//go:embed inbound.go chat.go control.go *.lua internal/ledger/*.go internal/ledger/schema.sql internal/provider/*.go internal/routing/*.go
 var sources embed.FS
 
 var evalID = regexp.MustCompile(`^eval_[0-9a-f]{64}$`)
 var digestID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+func sourceDigest() string {
+	var b strings.Builder
+	err := fs.WalkDir(sources, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		body, err := sources.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		b.WriteString(path)
+		b.WriteByte(0)
+		b.Write(body)
+		b.WriteByte(0)
+		return nil
+	})
+	if err != nil {
+		// A partial digest would let incompatible evaluation runs share a revision.
+		panic("cannot fingerprint embedded gateway sources: " + err.Error())
+	}
+	return hash(b.String())
+}
+
 func (g *gateway) runtime() object {
 	models := object{}
 	for tier, m := range g.models {
-		in, out := prices(tier, m.Name)
-		provider := "FakeProvider"
-		if m.URL != "" {
-			provider = "OpenAICompatibleProvider"
-		}
-		models[tier] = object{"model": m.Name, "provider": provider, "endpoint": hash(m.URL), "price": object{"input_per_1k_micros": in, "output_per_1k_micros": out, "currency": g.currency, "version": "v1"}}
-	}
-	var b strings.Builder
-	for _, dir := range []string{".", "internal/ledger"} {
-		entries, _ := sources.ReadDir(dir)
-		for _, file := range entries {
-			if file.IsDir() || strings.HasSuffix(file.Name(), "_test.go") {
-				continue
-			}
-			name := file.Name()
-			if dir != "." {
-				name = dir + "/" + name
-			}
-			body, _ := sources.ReadFile(name)
-			b.WriteString(name)
-			b.Write(body)
+		p := routing.Prices(tier, m.Name)
+		models[tier] = object{
+			"model":    m.Name,
+			"provider": m.Kind(),
+			"endpoint": hash(m.URL),
+			"price":    object{"input_per_1k_micros": p.InputPer1K, "output_per_1k_micros": p.OutputPer1K, "currency": g.currency, "version": "v1"},
 		}
 	}
-	return object{"implementation": "go", "router": hash(b.String()), "prompt": g.prompt, "currency": g.currency, "models": models, "profiles": profiles, "default_profile": g.profile}
+	return object{
+		"implementation":  "go",
+		"router":          sourceDigest(),
+		"prompt":          g.prompt,
+		"currency":        g.currency,
+		"models":          models,
+		"profiles":        routing.Profiles(),
+		"default_profile": g.profile,
+	}
 }
 
 func (g *gateway) evaluation(mux *http.ServeMux) http.Handler {

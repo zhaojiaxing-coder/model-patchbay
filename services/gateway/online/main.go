@@ -10,13 +10,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"modelpatchbay/gateway/internal/ledger"
+	"modelpatchbay/gateway/internal/provider"
+	"modelpatchbay/gateway/internal/routing"
 )
 
 type gateway struct {
@@ -25,7 +26,7 @@ type gateway struct {
 	spans                            chan object
 	store                            *ledger.Store
 	scope, currency, profile, prompt string
-	models                           map[string]model
+	models                           map[string]provider.Model
 	control                          *control
 	eval                             bool
 }
@@ -59,18 +60,18 @@ func run() error {
 		return e
 	}
 	defer store.Close()
-	g := &gateway{store: store, scope: env("GATEWAY_DEFAULT_SCOPE", "default"), currency: env("GATEWAY_CURRENCY", "CNY"), prompt: env("GATEWAY_PROMPT_VERSION", "v1"), profile: env("ROUTING_PROFILE", "rule"), models: map[string]model{}, eval: os.Getenv("GATEWAY_EVAL_MODE") == "true"}
+	g := &gateway{store: store, scope: env("GATEWAY_DEFAULT_SCOPE", "default"), currency: env("GATEWAY_CURRENCY", "CNY"), prompt: env("GATEWAY_PROMPT_VERSION", "v1"), profile: env("ROUTING_PROFILE", "rule"), models: map[string]provider.Model{}, eval: os.Getenv("GATEWAY_EVAL_MODE") == "true"}
 	if g.eval {
 		g.token = os.Getenv("GATEWAY_EVAL_TOKEN")
 		if strings.TrimSpace(g.token) == "" {
 			return errors.New("evaluation token required")
 		}
 	}
-	if !slices.Contains(profiles, g.profile) {
+	if !routing.ValidProfile(g.profile) {
 		return errors.New("invalid profile")
 	}
-	for tier, key := range map[string]string{"cheap": "GATEWAY_CHEAP_", "strong": "GATEWAY_STRONG_"} {
-		m := model{env(key+"MODEL", "fake-"+tier), os.Getenv(key + "BASE_URL"), os.Getenv(key + "API_KEY")}
+	for tier, key := range map[string]string{routing.TierCheap: "GATEWAY_CHEAP_", routing.TierStrong: "GATEWAY_STRONG_"} {
+		m := provider.Model{Name: env(key+"MODEL", "fake-"+tier), URL: os.Getenv(key + "BASE_URL"), Key: os.Getenv(key + "API_KEY")}
 		if (m.URL == "") != (m.Key == "") {
 			return errors.New("incomplete provider configuration")
 		}
@@ -146,7 +147,7 @@ func fail(w http.ResponseWriter, err error) {
 		status, msg = 400, err.Error()
 	case errors.Is(err, pgx.ErrNoRows):
 		status, msg = 404, "not found"
-	case errors.Is(err, errProvider):
+	case errors.Is(err, provider.ErrProvider):
 		status, msg = 502, err.Error()
 	}
 	if status == 500 {

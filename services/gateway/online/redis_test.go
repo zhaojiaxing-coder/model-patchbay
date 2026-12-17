@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"modelpatchbay/gateway/internal/provider"
 )
 
 func TestRedisAdmission(t *testing.T) {
@@ -27,7 +29,7 @@ func TestRedisAdmission(t *testing.T) {
 	defer c.db.Close()
 	g.control = c
 	name := rand.Text()
-	g.models["cheap"] = model{Name: name}
+	g.models["cheap"] = provider.Model{Name: name}
 	pair := "cheap:" + name
 	prefix := "patchbay:outbound:" + hash(pair)
 	bucket := "patchbay:outbound:" + hash("interactive:faq_answer:"+pair) + ":bucket"
@@ -59,7 +61,7 @@ func TestStreamUsage(t *testing.T) {
 				fmt.Fprintln(w, "data: [DONE]")
 			}
 		}))
-		g.models["cheap"] = model{Name: "test", URL: srv.URL}
+		g.models["cheap"] = provider.Model{Name: "test", URL: srv.URL}
 		w := post(g, s, "hi", true, "")
 		srv.Close()
 		if strings.Count(w.Body.String(), "event: done") != 1 || !strings.Contains(w.Body.String(), fmt.Sprintf(`"incomplete":%v`, !end)) {

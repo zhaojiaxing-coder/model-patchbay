@@ -12,7 +12,11 @@ import (
 	"time"
 
 	"modelpatchbay/gateway/internal/ledger"
+	"modelpatchbay/gateway/internal/provider"
+	"modelpatchbay/gateway/internal/routing"
 )
+
+var errClient = errors.New("downstream closed")
 
 func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
@@ -37,8 +41,26 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 	if q.Meta.Key != nil {
 		p.Key = *q.Meta.Key
 	}
-	p.Provider, p.Reason = q.route(g.profile, g.eval)
-	p.Reason = traceText(p.Reason)
+	userMsgs := make([]string, 0, len(q.Messages))
+	for _, m := range q.Messages {
+		if m.Role == "user" {
+			userMsgs = append(userMsgs, m.Content)
+		}
+	}
+	decision, err := routing.Select(routing.Input{
+		Task:           q.Meta.Task,
+		UserMessages:   userMsgs,
+		DefaultProfile: g.profile,
+		ForceTier:      q.Meta.Force,
+		RouteProfile:   q.Meta.Profile,
+		EvalMode:       g.eval,
+	})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	p.Provider = decision.Tier
+	p.Reason = traceText(decision.Reason)
 	s := stream{w: w, id: p.ID}
 	if q.Stream {
 		defer func() {
@@ -53,7 +75,7 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	for {
 		p.Model = g.models[p.Provider].Name
-		p.Amount = cost(p, q.length()+4, int64(q.Meta.Max))
+		p.Amount = routing.Cost(p.Provider, p.Model, provider.RuneLength(q.Messages)+4, int64(q.Meta.Max))
 		// Reservation and termination must finish even when the caller disconnects.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		replay, err := g.store.Reserve(ctx, p)
@@ -110,8 +132,13 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 		}
 		outbound := time.Now()
 		labels := fmt.Sprintf("provider=%q,model=%q", p.Provider, p.Model)
-		res, err := g.models[p.Provider].call(r.Context(), q, p, func(d delta) error {
-			if !s.visible && d.visible() {
+		res, err := g.models[p.Provider].Call(r.Context(), provider.Request{
+			Tier:      p.Provider,
+			Messages:  q.Messages,
+			MaxTokens: q.Meta.Max,
+			Stream:    q.Stream,
+		}, func(d provider.Delta) error {
+			if !s.visible && d.Visible() {
 				g.metrics.observe("first_token_latency_seconds", labels, p.Start)
 				g.metrics.observe("upstream_first_seconds", fmt.Sprintf("provider=%q", p.Provider), outbound)
 			}
@@ -125,7 +152,7 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 		outcome := "ok"
 		if err != nil {
 			outcome = "provider_error"
-		} else if res.incomplete {
+		} else if res.Incomplete {
 			outcome = "incomplete"
 		}
 		g.metrics.add(fmt.Sprintf("provider_calls_total{%s,result=%q}", labels, outcome), 1)
@@ -135,7 +162,7 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 				g.end(p, ledger.Unknown, 0, "cancelled", nil)
 				return
 			}
-			if errors.Is(err, errRejected) {
+			if errors.Is(err, provider.ErrRejected) {
 				finish("neutral")
 			} else {
 				finish("failure")
@@ -154,11 +181,11 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 			} else if e := g.end(p, ledger.Released, 0, "provider_error", nil); e != nil {
 				fail(w, e)
 			} else {
-				fail(w, errProvider)
+				fail(w, provider.ErrProvider)
 			}
 			return
 		}
-		if res.incomplete {
+		if res.Incomplete {
 			finish("failure")
 		} else {
 			finish("success")
@@ -169,10 +196,10 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 }
 func fallback(p *ledger.Attempt) {
 	p.No = 2
-	if p.Provider == "cheap" {
-		p.Provider = "strong"
+	if p.Provider == routing.TierCheap {
+		p.Provider = routing.TierStrong
 	} else {
-		p.Provider = "cheap"
+		p.Provider = routing.TierCheap
 	}
 	p.Reason += "; fallback=fallback(" + p.Task + ") -> tier=" + p.Provider
 }
@@ -181,38 +208,38 @@ func (g *gateway) end(p ledger.Attempt, target string, actual int64, status stri
 	defer cancel()
 	return g.store.Finish(ctx, p, target, actual, status, snapshot)
 }
-func (g *gateway) complete(w http.ResponseWriter, q request, p ledger.Attempt, res result, s *stream) {
+func (g *gateway) complete(w http.ResponseWriter, q request, p ledger.Attempt, res provider.Result, s *stream) {
 	target, source, status := ledger.Settled, "provider", "ok"
-	if res.incomplete {
+	if res.Incomplete {
 		status = "ok_incomplete"
 	}
-	if !res.known {
+	if !res.UsageKnown {
 		target, source, status = ledger.Unknown, "unknown", "ok_unknown_usage"
-		if res.incomplete {
+		if res.Incomplete {
 			status = "incomplete_unknown_usage"
 		}
 	}
-	actual := cost(p, res.input, res.output)
+	actual := routing.Cost(p.Provider, p.Model, res.InputTokens, res.OutputTokens)
 	over := max(0, actual-p.Amount)
-	usage := object{"prompt_tokens": res.input, "completion_tokens": res.output}
+	usage := object{"prompt_tokens": res.InputTokens, "completion_tokens": res.OutputTokens}
 	if q.Stream {
 		if e := g.end(p, target, actual, status, nil); e != nil {
 			s.failure("internal_error", p.No == 2)
 			return
 		}
-		if !res.known {
+		if !res.UsageKnown {
 			usage = nil
 		}
 		var reason any
-		if res.finish != "" {
-			reason = res.finish
+		if res.FinishReason != "" {
+			reason = res.FinishReason
 		}
-		s.write("done", object{"finish_reason": reason, "incomplete": res.incomplete, "usage_source": source, "usage": usage, "cost": amount(actual), "overage": amount(over), "provider": p.Provider, "model": p.Model, "fallback_used": p.No == 2})
+		s.write("done", object{"finish_reason": reason, "incomplete": res.Incomplete, "usage_source": source, "usage": usage, "cost": amount(actual), "overage": amount(over), "provider": p.Provider, "model": p.Model, "fallback_used": p.No == 2})
 		return
 	}
-	usage["total_tokens"] = res.input + res.output
-	body := object{"id": p.ID, "object": "chat.completion", "created": time.Now().Unix(), "model": res.model,
-		"choices": []object{{"index": 0, "message": message{"assistant", res.content}, "finish_reason": "stop"}}, "usage": usage,
+	usage["total_tokens"] = res.InputTokens + res.OutputTokens
+	body := object{"id": p.ID, "object": "chat.completion", "created": time.Now().Unix(), "model": res.Model,
+		"choices": []object{{"index": 0, "message": provider.Message{Role: "assistant", Content: res.Content}, "finish_reason": "stop"}}, "usage": usage,
 		"metadata": object{"request_id": p.ID, "provider": p.Provider, "route_reason": p.Reason, "prompt_version": p.Prompt, "cost": amount(actual), "currency": p.Currency, "reserved": amount(p.Amount), "overage": amount(over), "usage_source": source, "latency_ms": time.Since(p.Start).Milliseconds()}}
 	snapshot, e := json.Marshal(body)
 	if e == nil {
@@ -254,8 +281,8 @@ func (s *stream) write(kind string, data object) error {
 	}
 	return nil
 }
-func (s *stream) emit(d delta) error {
-	s.visible = s.visible || d.visible()
+func (s *stream) emit(d provider.Delta) error {
+	s.visible = s.visible || d.Visible()
 	data := object{"content": d.Content}
 	if len(d.Tools) > 0 {
 		data["tool_calls"] = object{"tool_calls": d.Tools}
