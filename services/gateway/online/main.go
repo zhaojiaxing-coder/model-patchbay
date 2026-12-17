@@ -29,6 +29,7 @@ type gateway struct {
 	models                           map[string]provider.Model
 	control                          *control
 	eval                             bool
+	writeTimeout                     time.Duration
 }
 
 func env(k, d string) string {

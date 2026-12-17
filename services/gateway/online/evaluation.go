@@ -14,7 +14,7 @@ import (
 
 // Include the actual compiled routing sources, not a hash of the Python reference.
 //
-//go:embed inbound.go chat.go control.go *.lua internal/ledger/*.go internal/ledger/schema.sql internal/provider/*.go internal/routing/*.go
+//go:embed inbound.go chat.go stream.go control.go *.lua internal/ledger/*.go internal/ledger/schema.sql internal/provider/*.go internal/routing/*.go
 var sources embed.FS
 
 var evalID = regexp.MustCompile(`^eval_[0-9a-f]{64}$`)

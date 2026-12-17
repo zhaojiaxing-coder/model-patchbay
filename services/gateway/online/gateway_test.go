@@ -21,6 +21,10 @@ import (
 )
 
 func fixture(t *testing.T) (*gateway, string) {
+	return fixtureWithLimit(t, 10000)
+}
+
+func fixtureWithLimit(t *testing.T, limit int64) (*gateway, string) {
 	t.Helper()
 	dsn := os.Getenv("GATEWAY_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -32,7 +36,7 @@ func fixture(t *testing.T) (*gateway, string) {
 		t.Fatal(e)
 	}
 	scope := "test_" + rand.Text()
-	if e = s.Budget(ctx, scope, "CNY", 10000, ""); e != nil {
+	if e = s.Budget(ctx, scope, "CNY", limit, ""); e != nil {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() {
@@ -49,7 +53,9 @@ func fixture(t *testing.T) (*gateway, string) {
 			}
 		}
 	})
-	return &gateway{store: s, scope: scope, currency: "CNY", profile: "rule", prompt: "v1", models: map[string]provider.Model{"cheap": {Name: "fake-cheap"}, "strong": {Name: "fake-strong"}}}, scope
+	g := &gateway{store: s, scope: scope, currency: "CNY", profile: "rule", prompt: "v1", models: map[string]provider.Model{"cheap": {Name: "fake-cheap"}, "strong": {Name: "fake-strong"}}}
+	s.Observe = g.metrics.observe
+	return g, scope
 }
 func post(g *gateway, scope, text string, stream bool, key string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()

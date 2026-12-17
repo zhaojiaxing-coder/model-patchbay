@@ -8,24 +8,53 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
+	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"modelpatchbay/gateway/internal/ledger"
 	"modelpatchbay/gateway/internal/provider"
 	"modelpatchbay/gateway/internal/routing"
 )
 
-var errClient = errors.New("downstream closed")
+func (g *gateway) recordOutcome(stream bool, status string) {
+	g.metrics.addCounter("chat_outcomes_total", fmt.Sprintf("stream=%q,status=%q", strconv.FormatBool(stream), status), 1)
+}
+
+func (g *gateway) recordFallback(fromTier, toTier, reason, result string) {
+	if fromTier == "" {
+		return
+	}
+	g.metrics.addCounter("fallbacks_total", fmt.Sprintf("from=%q,to=%q,reason=%q,result=%q", fromTier, toTier, reason, result), 1)
+}
+
+func reserveOutcomeStatus(err error) string {
+	switch {
+	case errors.Is(err, ledger.ErrBudget):
+		return "insufficient_budget"
+	case errors.Is(err, ledger.ErrPending):
+		return "reconciliation_required"
+	case errors.Is(err, ledger.ErrBusy):
+		return "duplicate_in_progress"
+	case errors.Is(err, ledger.ErrCurrency):
+		return "currency_mismatch"
+	case errors.Is(err, pgx.ErrNoRows):
+		return "scope_not_found"
+	default:
+		return "internal_error"
+	}
+}
 
 func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
 	q, ok := g.decodeChat(dec)
 	if !ok || dec.Decode(new(any)) != io.EOF {
+		g.recordOutcome(q.Stream, "invalid_request")
 		reply(w, 400, object{"detail": "invalid chat request"})
 		return
 	}
 	if _, e := g.store.Balance(r.Context(), q.Meta.Scope); e != nil {
+		g.recordOutcome(q.Stream, reserveOutcomeStatus(e))
 		fail(w, e)
 		return
 	}
@@ -35,6 +64,7 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 		if g.store.Reject(r.Context(), p, p.Reason) == nil {
 			w.Header().Set("X-Request-ID", p.ID)
 		}
+		g.recordOutcome(q.Stream, p.Reason)
 		reply(w, 422, object{"detail": p.Reason})
 		return
 	}
@@ -56,23 +86,26 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 		EvalMode:       g.eval,
 	})
 	if err != nil {
+		g.recordOutcome(q.Stream, "invalid_request")
 		fail(w, err)
 		return
 	}
 	p.Provider = decision.Tier
 	p.Reason = traceText(decision.Reason)
-	s := stream{w: w, id: p.ID}
+	s := newStream(w, p.ID, g.writeTimeout)
 	if q.Stream {
 		defer func() {
-			label := "empty"
-			if r.Context().Err() != nil {
-				label = "cancel"
-			} else if s.visible {
-				label = "visible"
+			if !s.started {
+				return
 			}
-			g.metrics.add(fmt.Sprintf("stream_end_total{state=%q}", label), 1)
+			g.metrics.addGauge("streams_in_flight", "", -1)
+			state := s.endState()
+			g.metrics.addCounter("stream_end_total", fmt.Sprintf("state=%q", state), 1)
+			g.metrics.observe("stream_duration_seconds", fmt.Sprintf("state=%q", state), s.startedAt)
 		}()
 	}
+
+	var fallbackFrom, fallbackReason string
 	for {
 		p.Model = g.models[p.Provider].Name
 		p.Amount = routing.Cost(p.Provider, p.Model, provider.RuneLength(q.Messages)+4, int64(q.Meta.Max))
@@ -82,35 +115,54 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		if err != nil {
 			if p.No == 2 {
-				g.store.Reject(r.Context(), p, "fallback_unavailable")
-				g.store.Discard(r.Context(), p)
+				rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = g.store.Reject(rctx, p, "fallback_unavailable")
+				_ = g.store.Discard(rctx, p)
+				rcancel()
+				g.recordFallback(fallbackFrom, p.Provider, fallbackReason, "unavailable")
 			}
 			if s.started {
+				g.recordOutcome(q.Stream, "fallback_unavailable")
 				s.failure("fallback_unavailable", true)
 			} else {
+				g.recordOutcome(q.Stream, reserveOutcomeStatus(err))
 				fail(w, err)
 			}
 			return
 		}
 		if replay != nil {
+			g.recordOutcome(q.Stream, "replay")
 			reply(w, 200, json.RawMessage(replay))
 			return
 		}
 		finish, denied, delay := g.control.acquire(r.Context(), p)
 		if denied != "" {
-			retry := denied == "provider_circuit_open" && p.No == 1
+			retry := denied == "provider_circuit_open" && s.canFallback(p.No)
 			status := denied
 			if retry {
 				status = ""
 			}
 			if e := g.end(p, ledger.Released, 0, status, nil); e != nil {
-				fail(w, e)
+				if p.No == 2 {
+					g.recordFallback(fallbackFrom, p.Provider, fallbackReason, "unavailable")
+				}
+				g.recordOutcome(q.Stream, "internal_error")
+				if s.started {
+					s.failure("internal_error", p.No == 2)
+				} else {
+					fail(w, e)
+				}
 				return
 			}
 			if retry {
+				fallbackFrom, fallbackReason = p.Provider, "circuit_open"
 				fallback(&p)
 				continue
 			}
+			if p.No == 2 {
+				g.recordFallback(fallbackFrom, p.Provider, fallbackReason, "unavailable")
+			}
+			g.recordOutcome(q.Stream, denied)
 			if s.started {
 				s.failure(denied, true)
 				return
@@ -127,8 +179,8 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 			reply(w, code, body)
 			return
 		}
-		if q.Stream {
-			s.start()
+		if q.Stream && s.start() {
+			g.metrics.addGauge("streams_in_flight", "", 1)
 		}
 		outbound := time.Now()
 		labels := fmt.Sprintf("provider=%q,model=%q", p.Provider, p.Model)
@@ -148,18 +200,35 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 		if q.Stream {
 			name += ".stream"
 		}
-		g.span(r.Context(), name, outbound, object{"provider.name": p.Provider, "provider.model": p.Model, "provider.attempt": p.No})
 		outcome := "ok"
 		if err != nil {
-			outcome = "provider_error"
+			if r.Context().Err() != nil || errors.Is(err, errClient) {
+				outcome = "cancelled"
+			} else {
+				outcome = "provider_error"
+			}
 		} else if res.Incomplete {
 			outcome = "incomplete"
 		}
-		g.metrics.add(fmt.Sprintf("provider_calls_total{%s,result=%q}", labels, outcome), 1)
+		g.span(r.Context(), name, outbound, object{
+			"gateway.request_id": p.ID,
+			"gateway.fallback":   p.No == 2,
+			"provider.name":      p.Provider,
+			"provider.model":     p.Model,
+			"provider.attempt":   p.No,
+			"provider.outcome":   outcome,
+		})
+		g.metrics.addCounter("provider_calls_total", fmt.Sprintf("%s,result=%q", labels, outcome), 1)
+		g.metrics.observe("provider_call_duration_seconds", fmt.Sprintf("%s,stream=%q", labels, strconv.FormatBool(q.Stream)), outbound)
+
 		if err != nil {
 			if r.Context().Err() != nil || errors.Is(err, errClient) {
 				finish("neutral")
-				g.end(p, ledger.Unknown, 0, "cancelled", nil)
+				_ = g.end(p, ledger.Unknown, 0, "cancelled", nil)
+				if p.No == 2 {
+					g.recordFallback(fallbackFrom, p.Provider, fallbackReason, "cancelled")
+				}
+				g.recordOutcome(q.Stream, "cancelled")
 				return
 			}
 			if errors.Is(err, provider.ErrRejected) {
@@ -167,20 +236,28 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 			} else {
 				finish("failure")
 			}
-			if q.Stream && !s.visible && p.No == 1 {
+			if q.Stream && s.canFallback(p.No) {
 				if e := g.end(p, ledger.Released, 0, "", nil); e != nil {
+					g.recordOutcome(q.Stream, "internal_error")
 					s.failure("internal_error", false)
 					return
 				}
+				fallbackFrom, fallbackReason = p.Provider, "provider_error"
 				fallback(&p)
 				continue
 			}
+			if p.No == 2 {
+				g.recordFallback(fallbackFrom, p.Provider, fallbackReason, "error")
+			}
 			if q.Stream {
-				g.end(p, ledger.Unknown, 0, "provider_error", nil)
+				_ = g.end(p, ledger.Unknown, 0, "provider_error", nil)
+				g.recordOutcome(q.Stream, "upstream_error")
 				s.failure("upstream_error", p.No == 2)
 			} else if e := g.end(p, ledger.Released, 0, "provider_error", nil); e != nil {
+				g.recordOutcome(q.Stream, "internal_error")
 				fail(w, e)
 			} else {
+				g.recordOutcome(q.Stream, "provider_error")
 				fail(w, provider.ErrProvider)
 			}
 			return
@@ -190,7 +267,19 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 		} else {
 			finish("success")
 		}
-		g.complete(w, q, p, res, &s)
+		status := g.complete(w, q, p, res, &s)
+		if p.No == 2 {
+			fbResult := "ok"
+			if status == "internal_error" {
+				fbResult = "error"
+			} else if res.Incomplete {
+				fbResult = "incomplete"
+			} else if s.cancelled {
+				fbResult = "cancelled"
+			}
+			g.recordFallback(fallbackFrom, p.Provider, fallbackReason, fbResult)
+		}
+		g.recordOutcome(q.Stream, status)
 		return
 	}
 }
@@ -208,7 +297,7 @@ func (g *gateway) end(p ledger.Attempt, target string, actual int64, status stri
 	defer cancel()
 	return g.store.Finish(ctx, p, target, actual, status, snapshot)
 }
-func (g *gateway) complete(w http.ResponseWriter, q request, p ledger.Attempt, res provider.Result, s *stream) {
+func (g *gateway) complete(w http.ResponseWriter, q request, p ledger.Attempt, res provider.Result, s *stream) string {
 	target, source, status := ledger.Settled, "provider", "ok"
 	if res.Incomplete {
 		status = "ok_incomplete"
@@ -221,23 +310,21 @@ func (g *gateway) complete(w http.ResponseWriter, q request, p ledger.Attempt, r
 	}
 	actual := routing.Cost(p.Provider, p.Model, res.InputTokens, res.OutputTokens)
 	over := max(0, actual-p.Amount)
-	usage := object{"prompt_tokens": res.InputTokens, "completion_tokens": res.OutputTokens}
 	if q.Stream {
 		if e := g.end(p, target, actual, status, nil); e != nil {
 			s.failure("internal_error", p.No == 2)
-			return
+			return "internal_error"
 		}
-		if !res.UsageKnown {
-			usage = nil
+		if s.done(p, res, source, actual, over) != nil {
+			return "cancelled"
 		}
-		var reason any
-		if res.FinishReason != "" {
-			reason = res.FinishReason
-		}
-		s.write("done", object{"finish_reason": reason, "incomplete": res.Incomplete, "usage_source": source, "usage": usage, "cost": amount(actual), "overage": amount(over), "provider": p.Provider, "model": p.Model, "fallback_used": p.No == 2})
-		return
+		return status
 	}
-	usage["total_tokens"] = res.InputTokens + res.OutputTokens
+	usage := object{
+		"prompt_tokens":     res.InputTokens,
+		"completion_tokens": res.OutputTokens,
+		"total_tokens":      res.InputTokens + res.OutputTokens,
+	}
 	body := object{"id": p.ID, "object": "chat.completion", "created": time.Now().Unix(), "model": res.Model,
 		"choices": []object{{"index": 0, "message": provider.Message{Role: "assistant", Content: res.Content}, "finish_reason": "stop"}}, "usage": usage,
 		"metadata": object{"request_id": p.ID, "provider": p.Provider, "route_reason": p.Reason, "prompt_version": p.Prompt, "cost": amount(actual), "currency": p.Currency, "reserved": amount(p.Amount), "overage": amount(over), "usage_source": source, "latency_ms": time.Since(p.Start).Milliseconds()}}
@@ -247,49 +334,8 @@ func (g *gateway) complete(w http.ResponseWriter, q request, p ledger.Attempt, r
 	}
 	if e != nil {
 		fail(w, e)
-		return
+		return "internal_error"
 	}
 	reply(w, 200, json.RawMessage(snapshot))
-}
-
-type stream struct {
-	w                http.ResponseWriter
-	id               string
-	started, visible bool
-}
-
-func (s *stream) start() {
-	if s.started {
-		return
-	}
-	s.started = true
-	s.w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	s.w.Header().Set("Cache-Control", "no-cache")
-	s.w.Header().Set("X-Accel-Buffering", "no")
-}
-func (s *stream) write(kind string, data object) error {
-	data["request_id"] = s.id
-	b, e := json.Marshal(data)
-	if e != nil {
-		return e
-	}
-	c := http.NewResponseController(s.w)
-	c.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	defer c.SetWriteDeadline(time.Time{})
-	if _, e = fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", kind, b); e != nil || c.Flush() != nil {
-		return errClient
-	}
-	return nil
-}
-func (s *stream) emit(d provider.Delta) error {
-	s.visible = s.visible || d.Visible()
-	data := object{"content": d.Content}
-	if len(d.Tools) > 0 {
-		data["tool_calls"] = object{"tool_calls": d.Tools}
-	}
-	return s.write("delta", data)
-}
-func (s *stream) failure(code string, fallback bool) {
-	s.write("error", object{"code": code, "message": strings.ReplaceAll(code, "_", " ")})
-	s.write("done", object{"incomplete": true, "finish_reason": nil, "usage_source": "unknown", "usage": nil, "cost": 0, "overage": 0, "fallback_used": fallback, "error": code})
+	return status
 }

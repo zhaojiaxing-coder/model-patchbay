@@ -54,6 +54,7 @@ func TestRuntimeSourcesAndDigest(t *testing.T) {
 	for _, required := range []string{
 		"inbound.go",
 		"chat.go",
+		"stream.go",
 		"control.go",
 		"breaker_permit.lua",
 		"breaker_result.lua",
