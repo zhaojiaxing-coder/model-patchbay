@@ -28,26 +28,26 @@ Java 决定一次对话该做什么。Python 决定一次模型调用如何路�
 | 请求准入 | [checks.py](../services/gateway/app/admission/checks.py)、[guardrails.py](../services/gateway/app/admission/guardrails.py) | 先校验参数与 scope，再检查完整消息。拒绝发生在认领、预留和建立 SSE 之前 |
 | 选模型和计算预留 | [attempts.py](../services/gateway/app/routing/attempts.py)、[router.py](../services/gateway/app/routing/router.py)、[pricing.py](../services/gateway/app/routing/pricing.py) | 两种协议共用 AttemptPlanner。计算计划不执行扣款，第二次调用单独预留 |
 | 普通调用 | [completion.py](../services/gateway/app/execution/completion.py) | 同 scope 同键先查重放。成功后保存响应，Provider 报错时释放并记录失败 |
-| 流式调用 | [engine.py](../services/gateway/app/execution/streaming/engine.py) | 首段可见内容前可回退一次。[frames.py](../services/gateway/app/execution/streaming/frames.py) 编码 SSE，[io.py](../services/gateway/app/execution/streaming/io.py) 让取消清理等待进行中的账本操作 |
-| 账本、Trace、幂等 | [store.py](../services/gateway/app/ledger/store.py) | 事务由 Ledger 管理。[schema.py](../services/gateway/app/ledger/schema.py) 定义表，[traces.py](../services/gateway/app/ledger/traces.py) 与 [idempotency.py](../services/gateway/app/ledger/idempotency.py) 共用调用方的写连接 |
+| 流式调用 | [engine.py](../services/gateway/app/execution/streaming/engine.py) | [lifecycle.py](../services/gateway/app/execution/streaming/lifecycle.py) 决定首段可见内容前能否回退，[accounting.py](../services/gateway/app/execution/streaming/accounting.py) 负责结算和未知用量。[frames.py](../services/gateway/app/execution/streaming/frames.py) 编码 SSE，[io.py](../services/gateway/app/execution/streaming/io.py) 让取消清理等待进行中的账本操作 |
+| 账本、Trace、幂等 | [store.py](../services/gateway/app/ledger/store.py) | 事务由 Ledger 管理。[session.py](../services/gateway/app/ledger/session.py) 管理连接、行锁与存活检查，[writes.py](../services/gateway/app/ledger/writes.py) 执行账本状态迁移。[schema.py](../services/gateway/app/ledger/schema.py) 定义表，[traces.py](../services/gateway/app/ledger/traces.py) 与 [idempotency.py](../services/gateway/app/ledger/idempotency.py) 共用调用方的写连接 |
 | 对接上游 | [providers/base.py](../services/gateway/app/providers/base.py)、[openai_compat.py](../services/gateway/app/providers/openai_compat.py) | 归一化普通结果、增量、结束信号和错误。未配置的档位使用 FakeProvider |
 
 ### 2.2 Java 业务服务
 
 | 要改什么 | 先读哪里 | 需要保持的边界 |
 |---|---|---|
-| 消息入口 | [SessionController](../services/business/src/main/java/com/modelpatchbay/business/conversation/web/SessionController.java)、[ChatTurnService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/ChatTurnService.java)、[StreamingSessionService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/StreamingSessionService.java) | 普通返回值、SSE 增量与取消各有适配，业务决策共享 |
-| 选动作、生成本地回复 | [TurnWorkflow](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnWorkflow.java)、[IntentPolicy](../services/business/src/main/java/com/modelpatchbay/business/intent/IntentPolicy.java)、[TicketExtractor](../services/business/src/main/java/com/modelpatchbay/business/ticket/model/TicketExtractor.java) | Local 带待保存命令，Answer 带本轮证据。只有 Answer 走模型 |
-| FAQ 与无命中策略 | [FaqService](../services/business/src/main/java/com/modelpatchbay/business/faq/FaqService.java)、[FaqEvidencePolicy](../services/business/src/main/java/com/modelpatchbay/business/faq/model/FaqEvidencePolicy.java)、[LuceneFaqIndex](../services/business/src/main/java/com/modelpatchbay/business/faq/search/LuceneFaqIndex.java) | 一次检索同时提供 Prompt 与来源快照。BM25 分数仅用于排序 |
-| 出站请求 | [GatewayChatService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/GatewayChatService.java)、[GatewayHistory](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/GatewayHistory.java) | 两种协议共用历史、证据和 metadata。只有普通请求附带网关幂等键 |
-| 事务与恢复 | [TurnService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnService.java)、[SessionService](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/SessionService.java) | [TurnClaims](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnClaims.java) 处理认领、重试和过期接管。首次返回、重放、轮次查询使用同一响应快照 |
-| 工单与转人工 | [TicketService](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketService.java)、[HandoffService](../services/business/src/main/java/com/modelpatchbay/business/handoff/HandoffService.java) | 创建草稿或转人工与完成轮次一起提交。确认时由 [TicketFieldPolicy](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketFieldPolicy.java) 校验合并，确认和取消均由 [TicketAudit](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketAudit.java) 校验重放并记录事件 |
+| 消息入口 | [SessionController](../services/business/src/main/java/com/modelpatchbay/business/conversation/web/SessionController.java)、[MessageServiceImpl](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/MessageServiceImpl.java)、[StreamingMessageServiceImpl](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/StreamingMessageServiceImpl.java) | 普通返回值、SSE 增量与取消各有适配，业务决策共享 |
+| 选动作、生成本地回复 | [MessageWorkflow](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/MessageWorkflow.java)、[IntentPolicy](../services/business/src/main/java/com/modelpatchbay/business/intent/IntentPolicy.java)、[TicketExtractor](../services/business/src/main/java/com/modelpatchbay/business/ticket/model/TicketExtractor.java) | LocalReply 带待保存命令，GatewayAnswer 带本轮证据。只有 GatewayAnswer 走模型 |
+| FAQ 与无命中策略 | [FaqServiceImpl](../services/business/src/main/java/com/modelpatchbay/business/faq/FaqServiceImpl.java)、[FaqEvidencePolicy](../services/business/src/main/java/com/modelpatchbay/business/faq/model/FaqEvidencePolicy.java)、[LuceneFaqIndex](../services/business/src/main/java/com/modelpatchbay/business/faq/search/LuceneFaqIndex.java) | 一次检索同时提供 Prompt 与来源快照。BM25 分数仅用于排序 |
+| 出站请求 | [GatewayRequestFactory](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/GatewayRequestFactory.java)、[ConversationHistoryBuilder](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/ConversationHistoryBuilder.java) | 两种协议共用历史、证据和 metadata。只有普通请求附带网关幂等键 |
+| 事务与恢复 | [TurnTransactionServiceImpl](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnTransactionServiceImpl.java)、[SessionServiceImpl](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/SessionServiceImpl.java) | [TurnClaimHandler](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnClaimHandler.java) 处理认领、重试和过期接管。首次返回、重放、轮次查询使用同一响应快照 |
+| 工单与转人工 | [TicketServiceImpl](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketServiceImpl.java)、[HandoffServiceImpl](../services/business/src/main/java/com/modelpatchbay/business/handoff/HandoffServiceImpl.java) | 创建草稿或转人工与完成轮次一起提交。确认时由 [TicketFieldPolicy](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketFieldPolicy.java) 校验合并，确认和取消均由 [TicketAudit](../services/business/src/main/java/com/modelpatchbay/business/ticket/application/TicketAudit.java) 校验重放并记录事件 |
 
 ## 3. 一条消息如何执行
 
-1. **认领**。两个消息入口调用 `TurnWorkflow.claim`，统一计算默认幂等键。操作摘要由 [TurnIdentity](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnIdentity.java) 生成。第一笔事务由 `TurnService.claim` 锁定会话，检查轮次和重试资格，写入用户消息和认领令牌。已完成的同轮请求直接重放，跳过检索和调用。
-2. **决策**。事务结束后，`TurnWorkflow.plan` 先应用业务规则。只有 ANSWER 候选检索 FAQ。空结果触发本地追问或转人工，其他本地动作包括缺字段追问、草稿工单和拒答。
-3. **调用**。有证据时，`GatewayChatService` 组装系统资料和经过处理的历史。网关准入后，普通请求在同一事务认领幂等键并预留，流式请求直接准备首个尝试。两条路径逐次预留成功后才允许出站。
+1. **认领**。两个消息入口调用 `MessageWorkflow.start`，统一计算默认幂等键。操作摘要由 [TurnIdentity](../services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnIdentity.java) 生成。第一笔事务由 `TurnTransactionService.claim` 锁定会话，检查轮次和重试资格，写入用户消息和认领令牌。已完成的同轮请求直接重放，跳过检索和调用。
+2. **决策**。事务结束后，`MessageWorkflow.plan` 先应用业务规则。只有 ANSWER 候选检索 FAQ。空结果触发本地追问或转人工，其他本地动作包括缺字段追问、草稿工单和拒答。
+3. **调用**。有证据时，`GatewayRequestFactory` 组装系统资料和经过处理的历史。网关准入后，普通请求在同一事务认领幂等键并预留，流式请求直接准备首个尝试。两条路径逐次预留成功后才允许出站。
 4. **完成**。本地动作直接完成，普通回答等待网关响应，流式回答等待成功终帧。第二笔事务校验 PROCESSING、请求哈希、认领令牌，并写入助手消息、会话状态、业务副作用与 `turns.response_json`。事务返回的 `SendMessageResponse` 用作 HTTP 的 `data` 或 SSE 的 `done.response`。
 5. **恢复**。上游失败走带令牌的失败更新。连接断开时数据库可能已经提交，客户端通过只读轮次接口确认终态。显式转人工与普通消息的 v2 摘要包含不同的操作类型。识别旧摘要时还要核对原用户消息，避免把正文为 `handoff:abc` 的普通消息与原因是 `abc` 的转人工混淆。显式转人工从完成快照投影累计工单数，普通消息仅记录本轮工单数。旧快照保持原值。
 
@@ -55,8 +55,8 @@ Java 决定一次对话该做什么。Python 决定一次模型调用如何路�
 
 ### 如何验证两个入口仍然一致
 
-- [GuardrailRecoveryTest](../services/business/src/test/java/com/modelpatchbay/business/conversation/GuardrailRecoveryTest.java) 的 `crossProtocolReplayPreservesTheCommittedTurnAndSideEffects` 交替使用普通和流式接口，把五种动作的首次响应、另一协议的重放与轮次查询逐一对照数据库快照，并检查工单、转人工和出站次数。
-- [test_streaming.py](../services/gateway/tests/test_streaming.py) 的 `test_both_transports_use_the_same_first_attempt_and_budget` 检查两个档位的首次路由、预留、结算和余额。[test_api.py](../services/gateway/tests/test_api.py) 验证普通调用失败释放后，同键重试和重放只结算一次。
+- [MessageReplayHttpTest](../services/business/src/test/java/com/modelpatchbay/business/conversation/MessageReplayHttpTest.java) 的 `crossProtocolReplayPreservesTheCommittedTurnAndSideEffects` 交替使用普通和流式接口，把五种动作的首次响应、另一协议的重放与轮次查询逐一对照数据库快照，并检查工单、转人工和出站次数。
+- [test_outbound_control.py](../services/gateway/tests/test_outbound_control.py) 的 `test_both_transports_use_the_same_first_attempt_and_budget` 检查两个档位的首次路由、预留、结算和余额。[test_api.py](../services/gateway/tests/test_api.py) 验证普通调用失败释放后，同键重试和重放只结算一次。
 - 分别使用独立 PostgreSQL 测试库。Java 需要显式设置 `BUSINESS_TEST_DB_URL` 才会运行数据库集成测试。运行入口见 [业务服务](../services/business/README.md) 和 [网关](../services/gateway/README.md)。
 
 ## 4. 状态和动作
@@ -228,7 +228,7 @@ Java 决定一次对话该做什么。Python 决定一次模型调用如何路�
 
 ## M7 FAQ 证据与来源
 
-Java `FaqService` 从 classpath `faq/knowledge.tsv` 加载唯一 ID、版本、标题、关键词、正文，启动时检查格式和重复 ID。语料标明演示政策，不代表真实商家承诺。查询以 NFKC、小写、去空白归一化，按匹配关键词长度累加、ID 稳定排序，返回最多 3 条。这是可复跑的关键词基线，不宣称语义检索能力。
+Java `FaqCorpus` 从 classpath `faq/knowledge.tsv` 加载唯一 ID、版本、标题、关键词、正文，启动时检查格式和重复 ID。语料标明演示政策，不代表真实商家承诺。查询以 NFKC、小写、去空白归一化，按匹配关键词长度累加、ID 稳定排序，返回最多 3 条。这是可复跑的关键词基线，不宣称语义检索能力。
 
 M8 将默认检索替换为下文的 Lucene 全文检索，M7 算法保留在 `keywordSearch`，仅用于同语料对照。
 
@@ -238,7 +238,7 @@ M8 将默认检索替换为下文的 Lucene 全文检索，M7 算法保留在 `k
 
 ## M8 FAQ 全文检索
 
-`FaqService` 继续拥有语料与证据构造，基础设施层 `LuceneFaqIndex` 负责中文分词、索引与检索。Lucene 10.6.1 的 core、analysis-smartcn（传递引入 analysis-common）统一版本；不新增常驻搜索服务。启动时按来源 ID 排序，将标题、关键词和正文建入 `ByteBuffersDirectory`，关闭 writer 后共享不可变 reader/searcher。关闭服务时 `@PreDestroy` 释放资源，读写锁防止关闭与检索交错，关闭可重复执行。
+`FaqServiceImpl` 通过 `FaqCorpus` 加载语料并构造证据，基础设施层 `LuceneFaqIndex` 负责中文分词、索引与检索。Lucene 10.6.1 的 core、analysis-smartcn（传递引入 analysis-common）统一版本；不新增常驻搜索服务。启动时按来源 ID 排序，将标题、关键词和正文建入 `ByteBuffersDirectory`，关闭 writer 后共享不可变 reader/searcher。关闭服务时 `@PreDestroy` 释放资源，读写锁防止关闭与检索交错，关闭可重复执行。
 
 查询先截取最多 4096 个 UTF-16 单位、NFKC 和小写归一化，使用 `SmartChineseAnalyzer` 与索引一致分词，剔除泛问词与非字母词项，最多 32 个不同词项。不解析用户查询语法。每个词项在标题、关键词、正文以 3:2:1 权重查询，各字段取最佳分并加 0.1 tie-break；词项间求和，至少匹配一半向上取整。BM25 使用 k1=1.2、b=0.75；返回 Top 3，同分以 ID 稳定排序。分数仅是相关性排序值，不是置信概率。
 
@@ -248,7 +248,7 @@ M8 将默认检索替换为下文的 Lucene 全文检索，M7 算法保留在 `k
 
 在已有意图规则选择 ANSWER 后，业务层只检索一次，将同一份 `FaqEvidence` 用于共享的 `FaqEvidencePolicy` 和网关请求。无命中时第一次本地 CLARIFY，状态 WAITING_USER；若前一完成轮是 CLARIFY 且 decisionReason=faq_no_evidence，本次仍无命中则本地 HANDOFF，状态 WAITING_HUMAN。命中或其他业务动作自然打断连续判断；没有独立累计计数器。只检查是否为空，不把 BM25 分数当置信度。普通与流式使用相同纯决策函数。
 
-`TurnService.claim` 在 session 行锁事务内认领轮次并读取前一已完成结果，结果写入 `TurnClaim.previousFaqMiss`。重放先返回持久化响应，不再检索或做决策。完成事务校验 hash、PROCESSING、claim token，保存 assistant、业务状态、handoff、审计和 response_json。自动转人工传 system actor，手动/明确用户请求传 user；任何写入失败整体回滚，再以原文认领重试。WAITING_HUMAN/CLOSED 拒绝新轮，已存在的完成轮仍可重放。
+`TurnTransactionService.claim` 在 session 行锁事务内认领轮次并读取前一已完成结果，结果写入 `TurnClaimResult.previousFaqMiss`。重放先返回持久化响应，不再检索或做决策。完成事务校验 hash、PROCESSING、claim token，保存 assistant、业务状态、handoff、审计和 response_json。自动转人工传 system actor，手动/明确用户请求传 user；任何写入失败整体回滚，再以原文认领重试。WAITING_HUMAN/CLOSED 拒绝新轮，已存在的完成轮仍可重放。
 
 无命中不会进入网关，不产生 sources 或 gatewayRequestId，流式只发一帧成功 done.response。此时即便输入为卡号，也没有出站 Guardrail 422；本地历史继续受旧轮数字遮蔽策略保护。命中资料后需要出站时仍执行网关 Guardrail，覆盖卡号拒绝与同轮改文恢复。
 

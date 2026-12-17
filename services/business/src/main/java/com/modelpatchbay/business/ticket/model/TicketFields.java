@@ -1,8 +1,9 @@
 package com.modelpatchbay.business.ticket.model;
 
+import lombok.Data;
+
 import java.util.LinkedHashMap;
 import java.util.Map;
-import lombok.Data;
 
 @Data
 public class TicketFields {
@@ -15,11 +16,11 @@ public class TicketFields {
 
     public Map<String, Object> toMap() {
         Map<String, Object> values = new LinkedHashMap<>();
-        values.put(FieldNames.ORDER_ID, orderId);
-        values.put(FieldNames.ISSUE_TYPE, issueType);
-        values.put(FieldNames.PRIORITY, priority);
-        values.put(FieldNames.CONTACT, contact);
-        values.put(FieldNames.SUMMARY, summary);
+        values.put(TicketFieldNames.ORDER_ID, orderId);
+        values.put(TicketFieldNames.ISSUE_TYPE, issueType);
+        values.put(TicketFieldNames.PRIORITY, priority);
+        values.put(TicketFieldNames.CONTACT, contact);
+        values.put(TicketFieldNames.SUMMARY, summary);
         return values;
     }
 }

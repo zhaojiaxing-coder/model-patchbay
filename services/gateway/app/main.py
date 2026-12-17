@@ -8,12 +8,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
-from opentelemetry.propagate import extract
 from starlette.concurrency import run_in_threadpool
 
 from app.admission.checks import admit
 from app.config import settings
-from app.enums import Tier
+from app.enums import Tier, TraceStatus
 from app.execution.completion import AdapterError, Completion, InProgress, ReconciliationRequired
 from app.execution.streaming.engine import StreamingChat
 from app.ledger import (
@@ -39,7 +38,7 @@ from app.schemas import (
     ChatResponse,
     TraceResponse,
 )
-from app.telemetry import HTTP_DURATION, HTTP_REQUESTS, metrics_app, tracer
+from app.telemetry import metrics_app, observe_http
 
 
 def build_providers() -> dict[str, Provider]:
@@ -130,34 +129,7 @@ def create_app(
     app.state.eval_mode = eval_mode
     app.state.resilience = resilience
 
-    @app.middleware("http")
-    async def observe_http(request, call_next):
-        path = request.url.path
-        if path == "/v1/chat/completions":
-            route_name = "chat_completions"
-        elif path.startswith("/v1/traces/"):
-            route_name = "trace_lookup"
-        elif path == "/v1/balance":
-            route_name = "balance"
-        else:
-            route_name = "other"
-        started = time.perf_counter()
-        with tracer().start_as_current_span(
-            "gateway.http", context=extract(request.headers), attributes={"http.route": route_name}
-        ) as span:
-            try:
-                response = await call_next(request)
-            except Exception:
-                HTTP_REQUESTS.labels(route_name, "500").inc()
-                HTTP_DURATION.labels(route_name).observe(time.perf_counter() - started)
-                span.set_attribute("http.response.status_code", 500)
-                raise
-            status = str(response.status_code)
-            span.set_attribute("http.response.status_code", response.status_code)
-            HTTP_REQUESTS.labels(route_name, status).inc()
-            HTTP_DURATION.labels(route_name).observe(time.perf_counter() - started)
-            return response
-
+    app.middleware("http")(observe_http)
     app.mount("/metrics", metrics_app())
 
     @app.get("/health")
@@ -234,7 +206,7 @@ def create_app(
         except InsufficientBudget as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from exc
         except OutboundDenied as exc:
-            if exc.code == "provider_rate_limited":
+            if exc.code == TraceStatus.RATE_LIMITED:
                 seconds = max(1, (exc.retry_after_ms + 999) // 1000)
                 return JSONResponse(status_code=429,
                     content={"detail": exc.code, "retry_after_ms": exc.retry_after_ms},
@@ -243,7 +215,7 @@ def create_app(
             raise HTTPException(status_code=503, detail=exc.code,
                                 headers={"Retry-After": str(seconds)}) from exc
         except OutboundControlUnavailable as exc:
-            raise HTTPException(status_code=503, detail="outbound_control_unavailable") from exc
+            raise HTTPException(status_code=503, detail=TraceStatus.CONTROL_UNAVAILABLE) from exc
         except CurrencyMismatch as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LedgerError as exc:

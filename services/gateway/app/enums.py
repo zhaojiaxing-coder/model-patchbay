@@ -27,6 +27,7 @@ class TraceStatus(StrEnum):
     RATE_LIMITED = "provider_rate_limited"
     CIRCUIT_OPEN = "provider_circuit_open"
     PROVIDER_REJECTED = "provider_rejected"
+    CONTROL_UNAVAILABLE = "outbound_control_unavailable"
 
 
 class AttemptStatus(StrEnum):
@@ -36,7 +37,27 @@ class AttemptStatus(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+class IdempotencyStatus(StrEnum):
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+
+
 class UsageSource(StrEnum):
     PROVIDER = "provider"
     ESTIMATED = "estimated"
     UNKNOWN = "unknown"
+
+
+class StreamEventKind(StrEnum):
+    DELTA = "delta"
+    DONE = "done"
+    ERROR = "error"
+
+
+class Workload(StrEnum):
+    EVALUATION = "evaluation"
+    INTERACTIVE = "interactive"
+
+    @classmethod
+    def for_scope(cls, scope: str) -> "Workload":
+        return cls.EVALUATION if scope.startswith("eval_") else cls.INTERACTIVE

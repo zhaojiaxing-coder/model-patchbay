@@ -20,6 +20,10 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
     defaults:
       run:
         working-directory: services/gateway
@@ -29,10 +33,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,worker]"
       - name: Lint
-        run: ruff check app tests
+        run: ruff check app tests eval
       - name: Test
         run: pytest -q
         env:
+          OUTBOUND_TEST_REDIS_URL: redis://127.0.0.1:6379/5
           GATEWAY_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/model_patchbay

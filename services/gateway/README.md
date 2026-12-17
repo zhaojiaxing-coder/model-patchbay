@@ -58,7 +58,7 @@ Use the ID to inspect attempt 1. Its Trace may be absent.
 
 cd services/gateway
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ".[dev,worker]"
 # Use an existing dedicated PostgreSQL test database.
 GATEWAY_TEST_DATABASE_URL=postgresql://$USER@127.0.0.1:55432/model_patchbay_gateway_test \
   .venv/bin/pytest -q

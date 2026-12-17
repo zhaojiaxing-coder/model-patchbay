@@ -5,6 +5,8 @@ import lombok.Getter;
 @Getter
 public class ApiResponse<T> {
 
+    private static final String SUCCESS_CODE = "OK";
+
     private final boolean success;
     private final String code;
     private final String message;
@@ -18,7 +20,7 @@ public class ApiResponse<T> {
     }
 
     public static <T> ApiResponse<T> ok(T data) {
-        return new ApiResponse<>(true, ApiCode.OK, "ok", data);
+        return new ApiResponse<>(true, SUCCESS_CODE, "ok", data);
     }
 
     public static <T> ApiResponse<T> error(String code, String message) {

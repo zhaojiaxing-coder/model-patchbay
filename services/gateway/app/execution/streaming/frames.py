@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from app.enums import UsageSource
+from app.enums import StreamEventKind, UsageSource
 from app.ledger.money import as_float
 from app.providers import StreamEvent
 from app.routing.attempts import AttemptPlan
@@ -27,7 +27,7 @@ class StreamFrames:
         }
         if event.tool_call_delta:
             data["tool_calls"] = event.tool_call_delta
-        return sse("delta", data)
+        return sse(StreamEventKind.DELTA, data)
 
     def done(
         self,
@@ -45,7 +45,7 @@ class StreamFrames:
                 "completion_tokens": event.completion_tokens,
             }
         return sse(
-            "done",
+            StreamEventKind.DONE,
             {
                 "request_id": self.request_id,
                 "finish_reason": event.finish_reason,
@@ -62,7 +62,7 @@ class StreamFrames:
 
     def done_incomplete(self, reason: str, fallback_used: bool) -> str:
         return sse(
-            "done",
+            StreamEventKind.DONE,
             {
                 "request_id": self.request_id,
                 "finish_reason": None,
@@ -78,7 +78,7 @@ class StreamFrames:
 
     def error(self, code: str, message: str) -> str:
         return sse(
-            "error",
+            StreamEventKind.ERROR,
             {
                 "request_id": self.request_id,
                 "code": code,

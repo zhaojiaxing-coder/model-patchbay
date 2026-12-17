@@ -10,6 +10,8 @@ from typing import Protocol
 
 from redis.asyncio import Redis
 
+from app.enums import TraceStatus
+
 
 class OutboundDenied(Exception):
     def __init__(self, code: str, retry_after_ms: int):
@@ -201,7 +203,7 @@ class RedisResilience:
             keys=[breaker], args=[token, 10_000, self.ttl_ms]
         )
         if int(state[0]) == 0:
-            raise OutboundDenied("provider_circuit_open", int(state[1]))
+            raise OutboundDenied(TraceStatus.CIRCUIT_OPEN, int(state[1]))
         permit = RedisPermit(self.redis, breaker, failures, calls, int(state[3]),
                              state[4].decode() if isinstance(state[4], bytes) else str(state[4]),
                              self.cooldown_ms, self.window_ms, self.ttl_ms,
@@ -211,7 +213,7 @@ class RedisResilience:
         )
         if int(rate[0]) == 0:
             await permit.finish(None)
-            raise OutboundDenied("provider_rate_limited", int(rate[1]))
+            raise OutboundDenied(TraceStatus.RATE_LIMITED, int(rate[1]))
         return permit
 
     async def close(self) -> None:

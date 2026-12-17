@@ -4,8 +4,10 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.modelpatchbay.business.shared.TableNames;
-import java.time.LocalDateTime;
+
 import lombok.Data;
+
+import java.time.LocalDateTime;
 
 @Data
 @TableName(TableNames.TICKET_EVENTS)
@@ -23,4 +25,10 @@ public class TicketEventEntity {
     private String payloadJson;
     private String idempotencyKey;
     private LocalDateTime createdAt;
+
+    public enum TicketEventType {
+        CREATED,
+        CONFIRMED,
+        CANCELLED
+    }
 }

@@ -4,9 +4,11 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.modelpatchbay.business.shared.TableNames;
+
+import lombok.Data;
+
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import lombok.Data;
 
 @Data
 @TableName(TableNames.TICKETS)
@@ -28,4 +30,24 @@ public class TicketEntity {
     private String requestHash;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+
+    public enum TicketStatus {
+        DRAFT,
+        CONFIRMED,
+        CANCELLED
+    }
+
+    public enum TicketOperation {
+        TICKET("ticket");
+
+        private final String value;
+
+        TicketOperation(String value) {
+            this.value = value;
+        }
+
+        public String value() {
+            return value;
+        }
+    }
 }

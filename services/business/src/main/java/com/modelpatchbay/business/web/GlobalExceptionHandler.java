@@ -4,6 +4,7 @@ import com.modelpatchbay.business.gateway.GatewayException;
 import com.modelpatchbay.business.shared.BusinessException;
 import com.modelpatchbay.business.shared.ErrorCode;
 import com.modelpatchbay.business.shared.web.ApiResponse;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
@@ -21,14 +22,14 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Void>> handleValidation(
-            MethodArgumentNotValidException exception
-    ) {
-        String message = exception.getBindingResult().getFieldErrors().stream()
-                .findFirst()
-                .map(error -> error.getField() + ": " + error.getDefaultMessage())
-                .orElse("invalid request");
+            MethodArgumentNotValidException exception) {
+        String message =
+                exception.getBindingResult().getFieldErrors().stream()
+                        .findFirst()
+                        .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                        .orElse("invalid request");
         return ResponseEntity.badRequest()
-                .body(ApiResponse.error(ErrorCode.VALIDATION_ERROR.value(), message));
+                .body(ApiResponse.error(ErrorCode.VALIDATION_ERROR.name(), message));
     }
 
     @ExceptionHandler(BusinessException.class)
@@ -40,14 +41,15 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DuplicateKeyException.class)
     public ResponseEntity<ApiResponse<Void>> handleDuplicate(DuplicateKeyException exception) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(ApiResponse.error(ErrorCode.DUPLICATE_REQUEST.value(), "duplicate request"));
+                .body(ApiResponse.error(ErrorCode.DUPLICATE_REQUEST.name(), "duplicate request"));
     }
 
     @ExceptionHandler(GatewayException.class)
     public ResponseEntity<ApiResponse<Void>> handleGateway(GatewayException exception) {
-        if ("reconciliation_required".equals(exception.getCode())) {
-            return ResponseEntity.status(409).header(GatewayException.REQUEST_ID_HEADER,exception.getRequestId())
-                    .body(ApiResponse.error(exception.getCode(),exception.getMessage()));
+        if (GatewayException.RECONCILIATION_REQUIRED.equals(exception.getCode())) {
+            return ResponseEntity.status(409)
+                    .header(GatewayException.REQUEST_ID_HEADER, exception.getRequestId())
+                    .body(ApiResponse.error(exception.getCode(), exception.getMessage()));
         }
         if (exception.isPaymentCard()) {
             var response = ResponseEntity.status(422);
@@ -56,14 +58,15 @@ public class GlobalExceptionHandler {
             }
             return response.body(ApiResponse.error(exception.getCode(), exception.getMessage()));
         }
-        HttpStatus status = switch (exception.getStatusCode()) {
-            case 400 -> HttpStatus.BAD_REQUEST;
-            case 402 -> HttpStatus.PAYMENT_REQUIRED;
-            case 409 -> HttpStatus.CONFLICT;
-            case 404 -> HttpStatus.NOT_FOUND;
-            case 504 -> HttpStatus.GATEWAY_TIMEOUT;
-            default -> HttpStatus.BAD_GATEWAY;
-        };
+        HttpStatus status =
+                switch (exception.getStatusCode()) {
+                    case 400 -> HttpStatus.BAD_REQUEST;
+                    case 402 -> HttpStatus.PAYMENT_REQUIRED;
+                    case 409 -> HttpStatus.CONFLICT;
+                    case 404 -> HttpStatus.NOT_FOUND;
+                    case 504 -> HttpStatus.GATEWAY_TIMEOUT;
+                    default -> HttpStatus.BAD_GATEWAY;
+                };
         return ResponseEntity.status(status)
                 .body(ApiResponse.error(exception.getCode(), exception.getMessage()));
     }
@@ -71,7 +74,10 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ApiResponse<Void>> handleStatus(ResponseStatusException exception) {
         HttpStatus status = HttpStatus.valueOf(exception.getStatusCode().value());
-        String code = status == HttpStatus.CONFLICT ? "CONFLICT" : status == HttpStatus.NOT_FOUND ? "NOT_FOUND" : "REQUEST_ERROR";
+        String code =
+                status == HttpStatus.CONFLICT
+                        ? "CONFLICT"
+                        : status == HttpStatus.NOT_FOUND ? "NOT_FOUND" : "REQUEST_ERROR";
         return ResponseEntity.status(status).body(ApiResponse.error(code, exception.getReason()));
     }
 
@@ -79,6 +85,6 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleUnexpected(Exception exception) {
         log.error("unhandled business error", exception);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error(ErrorCode.INTERNAL_ERROR.value(), "unexpected error"));
+                .body(ApiResponse.error(ErrorCode.INTERNAL_ERROR.name(), "unexpected error"));
     }
 }

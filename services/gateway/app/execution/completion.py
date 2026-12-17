@@ -10,13 +10,13 @@ from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
 
-from app.enums import TraceStatus, UsageSource
+from app.enums import AttemptStatus, IdempotencyStatus, TraceStatus, UsageSource
+from app.execution.outbound import reserve_and_acquire
 from app.ledger import DuplicateRequest, Ledger
 from app.ledger.money import as_float
 from app.providers import ProviderError, ProviderResult
 from app.resilience import (
     LocalResilience,
-    OutboundControlUnavailable,
     OutboundDenied,
     Permit,
     Resilience,
@@ -58,17 +58,21 @@ class Completion:
             plan, permit = await self._reserve_and_acquire(plan, key)
         except DuplicateRequest as exc:
             previous = exc.previous
-            if previous["status"] == "completed":
+            if previous["status"] == IdempotencyStatus.COMPLETED:
                 return previous["response_json"]
-            if previous.get("attempt_status") in ("UNKNOWN", "SETTLED"):
+            if previous.get("attempt_status") in (AttemptStatus.UNKNOWN, AttemptStatus.SETTLED):
                 raise ReconciliationRequired(previous["request_id"]) from exc
             raise InProgress from exc
 
         started = time.perf_counter()
-        with tracer().start_as_current_span("gateway.provider", attributes={
-            "provider.name": plan.route.provider, "provider.model": plan.route.model,
-            "provider.attempt": plan.attempt_no,
-        }):
+        with tracer().start_as_current_span(
+            "gateway.provider",
+            attributes={
+                "provider.name": plan.route.provider,
+                "provider.model": plan.route.model,
+                "provider.attempt": plan.attempt_no,
+            },
+        ):
             try:
                 result = await plan.provider.chat(
                     self.planner.messages,
@@ -76,17 +80,14 @@ class Completion:
                     max_tokens=self.options.max_output_tokens,
                 )
             except Exception as exc:
-                result_type = (
-                    "provider_error" if isinstance(exc, ProviderError) else "internal_error"
-                )
-                PROVIDER_CALLS.labels(plan.route.provider, plan.route.model, result_type).inc()
-                await self._finish_permit(
-                    permit, exc.breaker_result if isinstance(exc, ProviderError) else None
-                )
                 status = (
                     TraceStatus.PROVIDER_ERROR
                     if isinstance(exc, ProviderError)
                     else TraceStatus.INTERNAL_ERROR
+                )
+                PROVIDER_CALLS.labels(plan.route.provider, plan.route.model, status).inc()
+                await self._finish_permit(
+                    permit, exc.breaker_result if isinstance(exc, ProviderError) else None
                 )
                 await run_in_threadpool(
                     self.ledger.release,
@@ -98,34 +99,31 @@ class Completion:
                 if isinstance(exc, ProviderError):
                     raise
                 raise AdapterError from exc
-        PROVIDER_CALLS.labels(plan.route.provider, plan.route.model, "ok").inc()
+        PROVIDER_CALLS.labels(plan.route.provider, plan.route.model, TraceStatus.OK).inc()
         await self._finish_permit(permit, True)
         return await self._finish(plan, result, started)
 
-    async def _reserve_and_acquire(self, plan: AttemptPlan, key: str | None):
-        await run_in_threadpool(
-            self.ledger.reserve,
-            idempotency_key=key,
-            **plan.reservation(self.options.scope, self.request_id, self.currency),
-        )
-        workload = "evaluation" if self.options.scope.startswith("eval_") else "interactive"
+    async def _reserve_and_acquire(
+        self, plan: AttemptPlan, key: str | None
+    ) -> tuple[AttemptPlan, Permit]:
         try:
-            permit = await self.resilience.acquire(
-                self.options.task, plan.route.provider, plan.route.model, workload=workload
+            permit = await reserve_and_acquire(
+                plan,
+                ledger=self.ledger,
+                run=run_in_threadpool,
+                resilience=self.resilience,
+                task=self.options.task,
+                scope=self.options.scope,
+                request_id=self.request_id,
+                currency=self.currency,
+                idempotency_key=key,
+                rejection_trace=lambda code: self._trace(plan, time.perf_counter(), code, 0),
             )
             return plan, permit
         except OutboundDenied as denied:
-            await run_in_threadpool(self.ledger.release, request_id=self.request_id,
-                attempt_no=plan.attempt_no, idempotency_key=key,
-                trace=self._trace(plan, time.perf_counter(), denied.code, 0))
-            if denied.code == "provider_circuit_open" and plan.attempt_no == 1:
+            if denied.code == TraceStatus.CIRCUIT_OPEN and plan.attempt_no == 1:
                 return await self._reserve_and_acquire(self.planner.fallback(plan), key)
             raise
-        except Exception as unavailable:
-            await run_in_threadpool(self.ledger.release, request_id=self.request_id,
-                attempt_no=plan.attempt_no, idempotency_key=key,
-                trace=self._trace(plan, time.perf_counter(), "outbound_control_unavailable", 0))
-            raise OutboundControlUnavailable from unavailable
 
     async def _finish_permit(self, permit: Permit, success: bool | None) -> None:
         try:
@@ -133,9 +131,7 @@ class Completion:
         except Exception:
             logger.exception("provider resilience result could not be recorded")
 
-    def _trace(
-        self, plan: AttemptPlan, started: float, status: TraceStatus, cost: int
-    ) -> dict[str, Any]:
+    def _trace(self, plan: AttemptPlan, started: float, status: str, cost: int) -> dict[str, Any]:
         return {
             "session_id": self.options.session_id,
             "task": self.options.task,

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+from app.enums import StreamEventKind
+
 from ..enums import UsageSource
 from ..schemas import ChatMessage
 from .base import ProviderError, ProviderResult, StreamEvent
@@ -60,7 +62,7 @@ class FakeProvider:
         for index, chunk in enumerate(chunks):
             if self.fail_after_chunks is not None and index >= self.fail_after_chunks:
                 raise ProviderError(f"{self.name}: simulated mid-stream failure")
-            yield StreamEvent(kind="delta", content=chunk, visible=True)
+            yield StreamEvent(kind=StreamEventKind.DELTA, content=chunk, visible=True)
 
         if self.fail_after_chunks is not None:
             raise ProviderError(f"{self.name}: simulated mid-stream failure")
@@ -69,7 +71,7 @@ class FakeProvider:
             return
 
         yield StreamEvent(
-            kind="done",
+            kind=StreamEventKind.DONE,
             finish_reason="stop",
             prompt_tokens=self._prompt_tokens(messages),
             completion_tokens=max(1, len(content) // 4),

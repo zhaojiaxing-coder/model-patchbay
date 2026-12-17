@@ -2,16 +2,20 @@ package com.modelpatchbay.business.ticket.application;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.modelpatchbay.business.shared.BusinessException;
-import com.modelpatchbay.business.shared.Ids;
-import com.modelpatchbay.business.shared.Time;
+import com.modelpatchbay.business.shared.BusinessIds;
+import com.modelpatchbay.business.shared.ErrorCode;
+import com.modelpatchbay.business.shared.UtcClock;
+import com.modelpatchbay.business.ticket.model.TicketEntity.TicketStatus;
 import com.modelpatchbay.business.ticket.model.TicketEventEntity;
-import com.modelpatchbay.business.ticket.model.TicketStatus;
 import com.modelpatchbay.business.ticket.persistence.TicketEventMapper;
-import java.util.Map;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
 
 @Component
 final class TicketAudit {
@@ -23,13 +27,16 @@ final class TicketAudit {
         this.objectMapper = objectMapper;
     }
 
-    boolean isReplay(String ticketId, TicketStatus target, String idempotencyKey,
-                     Map<String, Object> supplied) {
-        TicketEventEntity existingEvent = ticketEventMapper.selectOne(
-                Wrappers.<TicketEventEntity>lambdaQuery()
-                        .eq(TicketEventEntity::getTicketId, ticketId)
-                        .eq(TicketEventEntity::getIdempotencyKey, idempotencyKey)
-        );
+    boolean isReplay(
+            String ticketId,
+            TicketStatus target,
+            String idempotencyKey,
+            Map<String, Object> supplied) {
+        TicketEventEntity existingEvent =
+                ticketEventMapper.selectOne(
+                        Wrappers.<TicketEventEntity>lambdaQuery()
+                                .eq(TicketEventEntity::getTicketId, ticketId)
+                                .eq(TicketEventEntity::getIdempotencyKey, idempotencyKey));
         if (existingEvent != null) {
             Map<String, Object> previous = payload(existingEvent.getPayloadJson());
             Object previousRequest = previous.get("request_fields");
@@ -37,12 +44,12 @@ final class TicketAudit {
             if (!previous.containsKey("request_fields")) {
                 previousRequest = previous.getOrDefault("fields", Map.of());
             }
-            if (target.name().equals(existingEvent.getToStatus()) && supplied.equals(previousRequest)) {
+            if (target.name().equals(existingEvent.getToStatus())
+                    && supplied.equals(previousRequest)) {
                 return true;
             }
             throw new BusinessException(
-                    HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT", "idempotency key reused"
-            );
+                    HttpStatus.CONFLICT, ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency key reused");
         }
 
         return false;
@@ -56,10 +63,9 @@ final class TicketAudit {
             String toStatus,
             Integer sourceTurnId,
             Map<String, Object> payload,
-            String idempotencyKey
-    ) {
+            String idempotencyKey) {
         TicketEventEntity event = new TicketEventEntity();
-        event.setId(Ids.newId());
+        event.setId(BusinessIds.newId());
         event.setTicketId(ticketId);
         event.setEventType(eventType);
         event.setActor(actor);
@@ -72,7 +78,7 @@ final class TicketAudit {
             throw new IllegalStateException("cannot serialize ticket event", exception);
         }
         event.setIdempotencyKey(idempotencyKey);
-        event.setCreatedAt(Time.now());
+        event.setCreatedAt(UtcClock.now());
         ticketEventMapper.insert(event);
     }
 

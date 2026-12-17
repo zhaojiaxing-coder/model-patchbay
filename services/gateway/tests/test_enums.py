@@ -1,4 +1,13 @@
-from app.enums import AttemptStatus, Task, Tier, TraceStatus, UsageSource
+from app.enums import (
+    AttemptStatus,
+    IdempotencyStatus,
+    StreamEventKind,
+    Task,
+    Tier,
+    TraceStatus,
+    UsageSource,
+    Workload,
+)
 
 
 def test_gateway_enums_preserve_wire_values():
@@ -12,3 +21,8 @@ def test_gateway_enums_preserve_wire_values():
     assert TraceStatus.OK_UNKNOWN_USAGE == "ok_unknown_usage"
     assert UsageSource.PROVIDER == "provider"
     assert UsageSource.UNKNOWN == "unknown"
+    assert [kind.value for kind in StreamEventKind] == ["delta", "done", "error"]
+    assert Workload.for_scope("eval_run") == "evaluation"
+    assert Workload.for_scope("business") == "interactive"
+    assert IdempotencyStatus.COMPLETED == "completed"
+    assert TraceStatus.CONTROL_UNAVAILABLE == "outbound_control_unavailable"

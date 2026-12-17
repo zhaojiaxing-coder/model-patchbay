@@ -2,8 +2,9 @@ package com.modelpatchbay.business.ticket.web;
 
 import com.modelpatchbay.business.shared.web.ApiResponse;
 import com.modelpatchbay.business.ticket.application.TicketService;
-import com.modelpatchbay.business.ticket.contract.TicketDecisionRequest;
-import com.modelpatchbay.business.ticket.contract.TicketView;
+import com.modelpatchbay.business.ticket.contract.TicketContract.TicketDecisionRequest;
+import com.modelpatchbay.business.ticket.contract.TicketContract.TicketView;
+
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -29,16 +30,14 @@ public class TicketController {
     @PostMapping("/{ticketId}/confirm")
     public ApiResponse<TicketView> confirm(
             @PathVariable String ticketId,
-            @RequestBody(required = false) TicketDecisionRequest request
-    ) {
+            @RequestBody(required = false) TicketDecisionRequest request) {
         return ApiResponse.ok(ticketService.toView(ticketService.confirm(ticketId, request)));
     }
 
     @PostMapping("/{ticketId}/cancel")
     public ApiResponse<TicketView> cancel(
             @PathVariable String ticketId,
-            @RequestBody(required = false) TicketDecisionRequest request
-    ) {
+            @RequestBody(required = false) TicketDecisionRequest request) {
         return ApiResponse.ok(ticketService.toView(ticketService.cancel(ticketId, request)));
     }
 }

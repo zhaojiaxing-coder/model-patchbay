@@ -6,7 +6,7 @@ calls an LLM provider directly.
 
 ## Package layout
 
-See [module boundaries](../../docs/15-code-structure.md). Start with `conversation.application.TurnWorkflow` for message decisions and `TurnService` for transactions. `ArchitectureTest` requires a full JDK with jdeps.
+See [module boundaries](../../docs/15-code-structure.md). Start with `conversation.application.MessageWorkflow` for message decisions and `TurnTransactionService` for transactions. `ArchitectureTest` requires a full JDK with jdeps.
 
 The manual handoff response replays the ticket total at completion. Ordinary message responses keep the per-turn count. Both message transports use the same operation identity. Legacy hashes are checked against the original user message.
 
@@ -98,10 +98,10 @@ columns. Keep the API and database in UTC; convert at the presentation boundary.
 
 [Backend architecture and source map](../../docs/01-architecture.md)
 
-Both message endpoints use `TurnWorkflow` for claims, local actions and FAQ
-evidence. Only an Answer plan reaches `GatewayChatService`. An empty FAQ result
+Both message endpoints use `MessageWorkflow` for claims, local actions and FAQ
+evidence. Only a GatewayAnswer plan reaches `GatewayRequestFactory`. An empty FAQ result
 prompts for details locally. A consecutive miss after that clarification
-requests a human. `TurnService.complete` returns the same response it stores
+requests a human. `TurnTransactionService.complete` returns the same response it stores
 in `turns.response_json`, so switching transports on replay preserves the
 original ticket, decision reason and evidence.
 
@@ -129,11 +129,17 @@ that combination). Turn idempotency stays in `turns`.
 
 ## Tests
 
+For both backends, run `make backend-test` from the repository root with the
+[isolated database and Redis settings](../../docs/15-code-structure.md). The Java
+suite uses two class workers. HTTP scenarios share one locked gateway fixture.
+Set `KB_TEST_URL` to a separate PostgreSQL database with pgvector for knowledge publication.
+
+
 ```bash
 mvn -q test
 ```
 
-To include GuardrailRecoveryTest and TicketDecisionTest, point BUSINESS_TEST_DB_URL at a dedicated
+To include the conversation, evaluation and ticket integration tests, point BUSINESS_TEST_DB_URL at a dedicated
 PostgreSQL database. Flyway migrates it on startup. The test starts a local
 HTTP gateway stub and deletes its own sessions after each case.
 

@@ -1,10 +1,13 @@
 package com.modelpatchbay.business.ticket;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import com.modelpatchbay.business.ticket.model.TicketExtraction;
+
 import com.modelpatchbay.business.ticket.model.TicketExtractor;
-import java.util.List;
+import com.modelpatchbay.business.ticket.model.TicketExtractor.TicketExtraction;
+
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 class TicketExtractorTest {
 
@@ -12,11 +15,8 @@ class TicketExtractorTest {
 
     @Test
     void extractsRefundOrderId() {
-        TicketExtraction extraction = extractor.extract(
-                "订单 FS20261212001 申请退款",
-                "refund",
-                List.of("order_id")
-        );
+        TicketExtraction extraction =
+                extractor.extract("订单 FS20261212001 申请退款", "refund", List.of("order_id"));
 
         assertThat(extraction.isComplete()).isTrue();
         assertThat(extraction.getFields().getOrderId()).isEqualTo("FS20261212001");
@@ -25,11 +25,7 @@ class TicketExtractorTest {
 
     @Test
     void missingOrderIdIsReported() {
-        TicketExtraction extraction = extractor.extract(
-                "我要退款",
-                "refund",
-                List.of("order_id")
-        );
+        TicketExtraction extraction = extractor.extract("我要退款", "refund", List.of("order_id"));
 
         assertThat(extraction.isComplete()).isFalse();
         assertThat(extraction.getMissingFields()).containsExactly("order_id");
@@ -37,11 +33,8 @@ class TicketExtractorTest {
 
     @Test
     void bugTicketNeedsSummaryAndGetsHighPriority() {
-        TicketExtraction extraction = extractor.extract(
-                "App 打开就闪退，错误码 500",
-                "bug",
-                List.of("summary")
-        );
+        TicketExtraction extraction =
+                extractor.extract("App 打开就闪退，错误码 500", "bug", List.of("summary"));
 
         assertThat(extraction.isComplete()).isTrue();
         assertThat(extraction.getFields().getPriority()).isEqualTo("high");

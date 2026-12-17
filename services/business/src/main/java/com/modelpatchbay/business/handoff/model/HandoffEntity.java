@@ -4,8 +4,10 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.modelpatchbay.business.shared.TableNames;
-import java.time.LocalDateTime;
+
 import lombok.Data;
+
+import java.time.LocalDateTime;
 
 @Data
 @TableName(TableNames.HANDOFFS)
@@ -22,4 +24,10 @@ public class HandoffEntity {
     private String requestHash;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+
+    public enum HandoffState {
+        REQUESTED,
+        CONNECTED,
+        ENDED
+    }
 }

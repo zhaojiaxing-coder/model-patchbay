@@ -1,6 +1,7 @@
 """Static import rules for the gateway. See docs/15-code-structure.md."""
 
 import ast
+import sys
 from collections.abc import Iterator
 from graphlib import TopologicalSorter
 from importlib.util import resolve_name
@@ -50,6 +51,9 @@ def test_gateway_boundaries() -> None:
         package = ".".join(file.parent.parts)
         for target in imports(path.read_text(encoding="utf-8"), package):
             assert allowed(owner, target), f"{file} imports {target}"
+            if file.as_posix() == "execution/streaming/lifecycle":
+                # GW-4 transitions must stay testable without a provider, DB or HTTP framework.
+                assert target.split(".")[0] in sys.stdlib_module_names, target
             if target.startswith("app."):
                 other = target.split(".")[1]
                 if owner != other:

@@ -65,8 +65,8 @@ Python 网关（路由、SSE、回退、账本、Trace）
 
 - 首 token 前：网关负责一次回退；Java 不重复实现。
 - `delta` 到达后：Java 只转发，不提前落 assistant 消息。
-- `done`：Java 聚合文本并调用 `TurnService.complete`，然后发 `done(response)`。
-- `error` / EOF / `incomplete`：Java 调用 `TurnService.fail`，发 `error + done(incomplete)`。
+- `done`：Java 聚合文本并调用 `TurnTransactionService.complete`，然后发 `done(response)`。
+- `error` / EOF / `incomplete`：Java 调用 `TurnTransactionService.fail`，发 `error + done(incomplete)`。
 - 客户端取消：关闭 SSE 发射器，取消进行中的 `sendAsync`，关闭已到达的响应体和网关流，并将 turn 标为 FAILED。
 - 完成与取消竞争：由同一个 `terminal` CAS 决出唯一赢家，完成路径先抢终态再写库。
 

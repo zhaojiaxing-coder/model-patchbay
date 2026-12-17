@@ -1,7 +1,8 @@
 package com.modelpatchbay.business.conversation.model;
 
-import java.time.LocalDateTime;
 import lombok.Data;
+
+import java.time.LocalDateTime;
 
 @Data
 public class TurnEntity {
@@ -18,4 +19,10 @@ public class TurnEntity {
     private String responseJson;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+
+    public enum TurnStatus {
+        PROCESSING,
+        COMPLETED,
+        FAILED
+    }
 }

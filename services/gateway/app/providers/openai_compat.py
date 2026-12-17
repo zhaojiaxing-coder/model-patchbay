@@ -5,6 +5,8 @@ from collections.abc import AsyncIterator
 
 import httpx
 
+from app.enums import StreamEventKind
+
 from ..enums import UsageSource
 from ..schemas import ChatMessage
 from .base import ProviderError, ProviderResult, StreamEvent
@@ -185,27 +187,23 @@ class OpenAICompatibleProvider:
                             content = delta.get("content")
                             if isinstance(content, str) and content:
                                 yield StreamEvent(
-                                    kind="delta",
+                                    kind=StreamEventKind.DELTA,
                                     content=content,
                                     visible=True,
                                 )
                             tool_calls = delta.get("tool_calls")
                             if tool_calls:
                                 if not isinstance(tool_calls, list):
-                                    raise ProviderError(
-                                        f"{self.name}: malformed tool_calls"
-                                    )
+                                    raise ProviderError(f"{self.name}: malformed tool_calls")
                                 visible = any(
                                     isinstance(tc, dict)
                                     and isinstance(tc.get("function"), dict)
-                                    and isinstance(
-                                        tc["function"].get("arguments"), str
-                                    )
+                                    and isinstance(tc["function"].get("arguments"), str)
                                     and bool(tc["function"]["arguments"])
                                     for tc in tool_calls
                                 )
                                 yield StreamEvent(
-                                    kind="delta",
+                                    kind=StreamEventKind.DELTA,
                                     tool_call_delta={"tool_calls": tool_calls},
                                     visible=visible,
                                 )
@@ -217,7 +215,7 @@ class OpenAICompatibleProvider:
 
         if saw_usage:
             yield StreamEvent(
-                kind="done",
+                kind=StreamEventKind.DONE,
                 finish_reason=finish_reason,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
@@ -226,7 +224,7 @@ class OpenAICompatibleProvider:
             )
         else:
             yield StreamEvent(
-                kind="done",
+                kind=StreamEventKind.DONE,
                 finish_reason=finish_reason,
                 usage_source=UsageSource.UNKNOWN,
                 incomplete=not saw_done,

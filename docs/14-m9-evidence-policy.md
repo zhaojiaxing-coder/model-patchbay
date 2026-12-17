@@ -40,16 +40,16 @@
 |---|---|
 | docs/00-requirements.md、docs/01-architecture.md、docs/14-m9-evidence-policy.md | 规则、出站边界、恢复协议、验收 |
 | services/business/src/main/java/com/modelpatchbay/business/faq/model/FaqEvidencePolicy.java | 共享空检索决策与话术 |
-| services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnClaim.java | 认领事务带前轮miss快照 |
-| services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnPersistCommand.java | 决策原因持久化 |
-| services/business/src/main/java/com/modelpatchbay/business/conversation/contract/SendMessageResponse.java | 返回决策原因 |
-| services/business/src/main/java/com/modelpatchbay/business/conversation/contract/TurnView.java、SessionController.java | 只读轮次结果查询 |
-| services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnService.java | 前轮判断、新轮状态门禁、原因保存、审计主体 |
-| services/business/src/main/java/com/modelpatchbay/business/conversation/application/ChatTurnService.java、StreamingSessionService.java | 单次检索、共享决策、普通/流式完成与失败处理 |
-| services/business/src/main/java/com/modelpatchbay/business/conversation/application/GatewayChatService.java | 注入同次证据，不重复检索 |
+| services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnTransactionService.java | TurnClaimResult 携带前一轮未命中状态 |
+| services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnTransactionService.java | CompleteTurnCommand 携带决策原因 |
+| services/business/src/main/java/com/modelpatchbay/business/conversation/contract/MessageContract.java | 返回决策原因 |
+| services/business/src/main/java/com/modelpatchbay/business/conversation/contract/SessionContract.java、SessionController.java | 只读轮次结果查询 |
+| services/business/src/main/java/com/modelpatchbay/business/conversation/application/TurnTransactionServiceImpl.java | 前轮判断、新轮状态门禁、原因保存、审计主体 |
+| services/business/src/main/java/com/modelpatchbay/business/conversation/application/MessageServiceImpl.java、StreamingMessageServiceImpl.java | 单次检索、共享决策、普通/流式完成与失败处理 |
+| services/business/src/main/java/com/modelpatchbay/business/conversation/application/GatewayRequestFactory.java | 注入同次证据，不重复检索 |
 | services/business/src/main/java/com/modelpatchbay/business/handoff/HandoffService.java | 审计actor内部参数 |
-| services/business/src/main/java/com/modelpatchbay/business/conversation/application/SessionService.java | 已提交轮次查询 |
-| services/business/src/test/java/com/modelpatchbay/business/conversation/GuardrailRecoveryTest.java | 状态闭环、出站边界、并发、恢复、回滚、审计回归 |
+| services/business/src/main/java/com/modelpatchbay/business/conversation/application/SessionServiceImpl.java | 已提交轮次查询 |
+| services/business/src/test/java/com/modelpatchbay/business/conversation/FaqEvidenceHttpTest.java、HandoffHttpTest.java | 状态闭环、出站边界、并发、恢复、回滚、审计回归 |
 | frontend/src/types.ts、frontend/src/api/client.ts | 原因字段与轮次接口 |
 | frontend/src/pages/ChatPage.tsx、ChatPage.test.tsx | 等待补充、未知终态同步、禁改文及DOM回归 |
 

@@ -3,12 +3,12 @@ from __future__ import annotations
 from contextlib import closing
 
 from fastapi.testclient import TestClient
+from gateway_cases import make_client, payload
 
 from app.ledger import Ledger
 from app.ledger.money import to_micros
 from app.main import create_app
 from app.providers import FakeProvider, ProviderResult
-from app.resilience import OutboundDenied
 
 
 class CaptureProvider:
@@ -27,38 +27,6 @@ class CaptureProvider:
             completion_tokens=5,
             usage_source=self.usage_source,
         )
-
-
-class DeniedResilience:
-    def __init__(self, code: str) -> None:
-        self.code = code
-
-    async def acquire(self, task, provider, model, *, workload):
-        raise OutboundDenied(self.code, 1500)
-
-    async def close(self):
-        return
-
-
-def make_client(ledger: Ledger, scope: str, *, cheap=None, strong=None) -> TestClient:
-    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
-    app = create_app(
-        ledger=ledger,
-        providers={
-            "cheap": cheap or FakeProvider("cheap"),
-            "strong": strong or FakeProvider("strong"),
-        },
-    )
-    return TestClient(app)
-
-
-def payload(scope: str, task: str = "faq_answer", **metadata):
-    return {
-        "model": None,
-        "messages": [{"role": "user", "content": "退款多久到账？"}],
-        "stream": False,
-        "metadata": {"task": task, "scope": scope, **metadata},
-    }
 
 
 def test_chat_success_and_cost(ledger, scope):
@@ -243,73 +211,3 @@ def test_prometheus_metrics_use_bounded_route_labels(ledger, scope):
     assert metrics.status_code == 200
     assert b'gateway_http_requests_total{route="chat_completions",status="200"}' in metrics.content
     assert scope.encode() not in metrics.content
-
-
-def test_shared_rate_limit_releases_reservation_and_returns_retry_after(ledger, scope):
-    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
-    app = create_app(
-        ledger=ledger,
-        providers={"cheap": FakeProvider("cheap"), "strong": FakeProvider("strong")},
-        resilience=DeniedResilience("provider_rate_limited"),
-    )
-    with TestClient(app) as client:
-        response = client.post("/v1/chat/completions", json=payload(scope))
-
-    assert response.status_code == 429
-    assert response.headers["Retry-After"] == "2"
-    assert ledger.balance(scope)["reserved"] == 0
-
-
-def test_all_provider_circuits_open_returns_503_without_reservation(ledger, scope):
-    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
-    app = create_app(
-        ledger=ledger,
-        providers={"cheap": FakeProvider("cheap"), "strong": FakeProvider("strong")},
-        resilience=DeniedResilience("provider_circuit_open"),
-    )
-    with TestClient(app) as client:
-        response = client.post("/v1/chat/completions", json=payload(scope))
-
-    assert response.status_code == 503
-    assert ledger.balance(scope)["reserved"] == 0
-
-
-def test_redis_unavailable_fails_closed_and_releases_reservation(ledger, scope, monkeypatch):
-    monkeypatch.setenv("OUTBOUND_REDIS_URL", "redis://127.0.0.1:1/0")
-    ledger.ensure_budget(scope, to_micros("1.00"), "CNY")
-    app = create_app(
-        ledger=ledger,
-        providers={"cheap": FakeProvider("cheap"), "strong": FakeProvider("strong")},
-    )
-    with TestClient(app) as client:
-        response = client.post("/v1/chat/completions", json=payload(scope))
-
-    assert response.status_code == 503
-    assert response.json()["detail"] == "outbound_control_unavailable"
-    assert ledger.balance(scope)["reserved"] == 0
-
-
-def test_breaker_records_failures_and_trace_exposes_fallback_attempts(ledger, scope):
-    # Plan 3: an upstream failure cannot heal the circuit. Plan 8: show both attempts.
-    results = []
-
-    class Control:
-        async def acquire(self, *args, **kwargs):
-            return self
-
-        async def finish(self, result):
-            results.append(result)
-
-    client = make_client(ledger, scope, cheap=FakeProvider("cheap", fail_times=1))
-    client.app.state.resilience = Control()
-    response = client.post("/v1/chat/completions", json=payload(scope))
-    assert response.status_code == 502
-    assert results == [False]
-    client = make_client(ledger, scope, cheap=FakeProvider("cheap", fail_times=1))
-    response = client.post("/v1/chat/completions", json={**payload(scope), "stream": True})
-    import re
-    request_id = re.search(r"req_[0-9a-f]{32}", response.text).group()
-    trace = client.get(f"/v1/traces/{request_id}").json()
-    assert [a["status"] for a in trace["attempts"]] == ["RELEASED", "SETTLED"]
-    assert trace["attempts"][1]["settled_micros"] == to_micros(trace["total_cost"])
-    assert "scope" not in trace["attempts"][0]

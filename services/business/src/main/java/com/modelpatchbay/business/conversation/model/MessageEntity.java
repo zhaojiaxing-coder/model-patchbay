@@ -4,8 +4,10 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.modelpatchbay.business.shared.TableNames;
-import java.time.LocalDateTime;
+
 import lombok.Data;
+
+import java.time.LocalDateTime;
 
 @Data
 @TableName(TableNames.MESSAGES)
@@ -22,4 +24,20 @@ public class MessageEntity {
     private String gatewayRequestId;
     private String businessTraceId;
     private LocalDateTime createdAt;
+
+    public enum MessageRole {
+        USER("user"),
+        ASSISTANT("assistant"),
+        SYSTEM("system");
+
+        private final String value;
+
+        MessageRole(String value) {
+            this.value = value;
+        }
+
+        public String value() {
+            return value;
+        }
+    }
 }

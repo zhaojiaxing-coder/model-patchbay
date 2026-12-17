@@ -1,5 +1,8 @@
 package com.modelpatchbay.business.gateway.stream;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+
 import java.io.BufferedReader;
 import java.io.Closeable;
 import java.io.IOException;
@@ -9,8 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.NoSuchElementException;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.ObjectMapper;
 
 public class GatewayStream implements Iterator<GatewayStreamEvent>, Closeable {
 
@@ -110,7 +111,7 @@ public class GatewayStream implements Iterator<GatewayStreamEvent>, Closeable {
     private GatewayStreamEvent parse(String eventName, String data) {
         if ("[DONE]".equals(data)) {
             GatewayStreamEvent done = new GatewayStreamEvent();
-            done.setKind("done");
+            done.setKind(GatewayStreamEvent.Kind.DONE);
             done.setIncomplete(false);
             return done;
         }
@@ -121,22 +122,22 @@ public class GatewayStream implements Iterator<GatewayStreamEvent>, Closeable {
             throw new GatewayStreamException("invalid upstream SSE JSON", exception);
         }
 
-        String event = eventName == null ? "delta" : eventName;
+        var event = GatewayStreamEvent.Kind.fromWire(eventName);
         GatewayStreamEvent result = new GatewayStreamEvent();
-        if ("error".equals(event)) {
-            result.setKind("error");
+        if (event == GatewayStreamEvent.Kind.ERROR) {
+            result.setKind(GatewayStreamEvent.Kind.ERROR);
             result.setCode(asString(payload.get("code")));
             result.setMessage(asString(payload.get("message")));
             return result;
         }
-        if ("done".equals(event)) {
-            result.setKind("done");
+        if (event == GatewayStreamEvent.Kind.DONE) {
+            result.setKind(GatewayStreamEvent.Kind.DONE);
             result.setIncomplete(Boolean.TRUE.equals(payload.get("incomplete")));
             result.setFinishReason(asString(payload.get("finish_reason")));
             result.setRequestId(asString(payload.get("request_id")));
             return result;
         }
-        result.setKind("delta");
+        result.setKind(GatewayStreamEvent.Kind.DELTA);
         result.setContent(asString(payload.get("content")));
         result.setRequestId(asString(payload.get("request_id")));
         return result;

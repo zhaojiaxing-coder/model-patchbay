@@ -32,10 +32,10 @@
 
 | 必须保留的回归 | 操作与期望 | 证据入口 |
 | --- | --- | --- |
-| 活跃实例 | 用 barrier 暂停普通请求或 SSE 回退，启动另一实例。原预留仍为 `RESERVED`，普通同键返回处理中，完成后重放相同快照 | [双实例交错](../services/gateway/tests/test_atomic_completion.py) |
-| 崩溃与补结 | 子进程提交预留后退出，两实例并发恢复。同键返回 409、`reconciliation_required` 和原请求 ID。重复补结只扣一次 | [进程退出与失锁](../services/gateway/tests/test_atomic_completion.py) |
-| 评测恢复 | 已提交后丢回复，重跑复用 scope、历史和逐轮键。改输入被拒绝，新运行独立计费 | [网关回放](../services/gateway/tests/test_eval.py) |
-| 会话副作用 | 并发创建返回同一个会话。重放历史轮时用该轮快照，最新轮再与当前会话核对 | [Java 集成测试](../services/business/src/test/java/com/modelpatchbay/business/conversation/GuardrailRecoveryTest.java) · [业务回放](../services/gateway/tests/test_business_eval.py) |
+| 活跃实例 | 用 barrier 暂停普通请求或 SSE 回退，启动另一实例。原预留仍为 `RESERVED`，普通同键返回处理中，完成后重放相同快照 | [双实例交错](../services/gateway/tests/test_owner_recovery.py) |
+| 崩溃与补结 | 子进程提交预留后退出，两实例并发恢复。同键返回 409、`reconciliation_required` 和原请求 ID。重复补结只扣一次 | [进程退出与失锁](../services/gateway/tests/test_owner_recovery.py) |
+| 评测恢复 | 已提交后丢回复，重跑复用 scope、历史和逐轮键。改输入被拒绝，新运行独立计费 | [网关回放](../services/gateway/tests/test_eval_resume.py) |
+| 会话副作用 | 并发创建返回同一个会话。重放历史轮时用该轮快照，最新轮再与当前会话核对 | [Java 集成测试](../services/business/src/test/java/com/modelpatchbay/business/conversation/MessageReplayHttpTest.java) · [业务回放](../services/gateway/tests/test_business_eval.py) |
 
 **已记录的本地基线。** 见[第 1 项验收记录](00-requirements.md#12-后续迭代路线图)。两次同 ID 回放后，业务库仍为 5 个会话、10 个用户轮、2 张工单、2 次转人工。网关对照 87 次尝试，业务回放 2 次，合计模拟费用 763 微元，未结预留为 0。换模型、价格或样本后应比较重跑前后的增量，不能把 763 当成固定预期。
 
@@ -96,7 +96,7 @@ Relay 超时重试使用原事件 ID。发布重试耗尽进入可查询的发�
 
 ### 2.4 四次可验收交付与当前证据
 
-- [x] **2A 提交与查询。** Flyway 增量迁移、任务 API、两类参数校验已实现。`EvaluationTest.concurrentSubmitClaimAndTakeover` 并发竞争提交和领取，`outboxFailureRollsBackSubmission` 断言事务回滚。
+- [x] **2A 提交与查询。** Flyway 增量迁移、任务 API、两类参数校验已实现。`EvaluationJobTest.concurrentSubmitClaimAndTakeover` 并发竞争提交和领取，`outboxFailureRollsBackSubmission` 断言事务回滚。
 - [x] **2B 投递与网关评测。** 14 段、42 轮。发布后写库前强制退出，重发后只领取一次。解除绑定得到 Unroutable，恢复绑定后发布成功。用相同运行 ID 执行 CLI，账本无增量。
 - [x] **2C 接管与业务回放。** [四个退出点](evidence/worker-crashes.json)各生成一份报告，每个运行 42 次尝试，345 微元，未结预留 0。双 Worker 业务契约回放另跑 5 段、10 轮，字段 F1 为 1.0。崩溃演练使用网关对照任务。
 - [x] **2D 失败与死信。** 取消、坏消息、Broker 短停和报告重放已有回归。真实等待三轮退避后终止，任务共领取 4 次，独立死信队列新增 1 条。停止全部 Worker 后仍可查报告。
@@ -149,7 +149,7 @@ Relay 超时重试使用原事件 ID。发布重试耗尽进入可查询的发�
 ### 5.1 按可独立验证的顺序实现
 
 1. **冻结样本。** 建立查询、相关文档 ID 集合、可回答性、场景、来源和模板族。覆盖精确编号、口语改写、错别字、近似但不同政策、完全无关问题、多条都相关的查询。分组切分后再调阈值。无关问题单独保留，不能只测有答案的查询。
-2. **抽出检索接口。** 在 [FaqService](../services/business/src/main/java/com/modelpatchbay/business/faq/FaqService.java) 后统一候选结构，包含文档、分块、版本、召回通道、名次。分别实现关键词、Lucene、向量、混合策略。业务仍只消费 [FaqSource](../services/business/src/main/java/com/modelpatchbay/business/faq/model/FaqSource.java) 和证据判定结果。[LangChain4j 检索组件](https://docs.langchain4j.dev/tutorials/rag/)限在 `faq` 包内，负责切分、嵌入适配和向量读写，保留现有 Java 业务规则。
+2. **抽出检索接口。** 在 [FaqService](../services/business/src/main/java/com/modelpatchbay/business/faq/FaqService.java) 后统一候选结构，包含文档、分块、版本、召回通道、名次。分别实现关键词、Lucene、向量、混合策略。业务仍只消费 [FaqSource](../services/business/src/main/java/com/modelpatchbay/business/faq/model/FaqEvidence.java) 和证据判定结果。[LangChain4j 检索组件](https://docs.langchain4j.dev/tutorials/rag/)限在 `faq` 包内，负责切分、嵌入适配和向量读写，保留现有 Java 业务规则。
 3. **建立向量基线。** 业务库迁移新增文档版本、分块、内容哈希、模型版本、维度和向量。短 FAQ 优先整条保留，长文按标题和段落切分。离线演示先用固定版本的本地嵌入模型，测试可用确定性替身。若需要远程付费嵌入，先扩展网关的嵌入接口、预留与 Trace。模型或维度变化创建新版本，不混查。小语料先做 [pgvector 精确向量搜索](https://github.com/pgvector/pgvector#querying)，扩容后根据耗时和召回损失再决定近似索引。
 4. **融合与拒答。** 两路只查同一知识库版本，各取候选并按文档去重，保留最佳块。用倒数排名融合 `RRF(d) = Σ 1/(k + rank_i(d))`，未命中通道贡献 0。开发集扫描候选数、k、最低证据阈值。融合排名只能排序，独立判定有无足够证据。向量超时回退同版本 Lucene，并标明降级。
 5. **保持业务契约。** 只对 FAQ 候选检索。无证据继续执行[首次追问、连续未命中转人工](14-m9-evidence-policy.md)，不调用生成模型。已完成轮重放已保存来源，即使新索引改变也不改历史引用。

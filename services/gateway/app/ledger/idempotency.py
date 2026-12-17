@@ -5,6 +5,8 @@ from typing import Any
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from app.enums import IdempotencyStatus
+
 
 def claim(conn: Connection, scope: str, key: str, request_id: str) -> dict[str, Any] | None:
     inserted = conn.execute(
@@ -22,7 +24,7 @@ def claim(conn: Connection, scope: str, key: str, request_id: str) -> dict[str, 
     ).fetchone()
     if existing is None:
         # A concurrent failure released the key. Never send without ownership.
-        return {"status": "in_progress"}
+        return {"status": IdempotencyStatus.IN_PROGRESS}
     return existing
 
 

@@ -9,7 +9,7 @@
 
 cd services/gateway
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ".[dev,worker]"
 ```
 
 国内网络可先 `source scripts/mirrors.sh`，再安装依赖。
