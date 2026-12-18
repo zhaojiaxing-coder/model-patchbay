@@ -6,6 +6,7 @@ import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
 import com.modelpatchbay.business.faq.HybridFaqRanking.RankedHit;
 import com.modelpatchbay.business.faq.model.*;
+import com.modelpatchbay.business.faq.persistence.KnowledgeMapper;
 import com.modelpatchbay.business.faq.search.*;
 
 import jakarta.annotation.PreDestroy;
@@ -13,7 +14,6 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
 @ConditionalOnProperty(name = "KB_ENABLED", havingValue = "true")
 final class PublishedKnowledgeIndex {
     private final KnowledgeIndexBuilder builder;
-    private final JdbcTemplate db;
+    private final KnowledgeMapper mapper;
     private final TransactionTemplate tx;
     private final UUID node = UUID.randomUUID();
     private final Map<String, IndexReader> readers = new ConcurrentHashMap<>();
@@ -54,11 +54,11 @@ final class PublishedKnowledgeIndex {
     }
 
     PublishedKnowledgeIndex(
-            JdbcTemplate db,
+            KnowledgeMapper mapper,
             TransactionTemplate tx,
             KnowledgeIndexBuilder builder,
             @Value("${KB_HYBRID:false}") boolean hybrid) {
-        this.db = db;
+        this.mapper = mapper;
         this.tx = tx;
         this.builder = builder;
         this.hybrid = hybrid;
@@ -66,18 +66,11 @@ final class PublishedKnowledgeIndex {
 
     @Scheduled(fixedDelay = 5000)
     void refresh() {
-        db.update(
-                """
-            INSERT INTO kb_nodes VALUES(?,now()+interval '20 seconds')
-            ON CONFLICT(node) DO UPDATE SET expires=excluded.expires
-            """,
-                node);
-        for (String id :
-                db.queryForList(
-                        "SELECT version FROM kb_versions WHERE state IN ('READY','ACTIVE','RETIRED')",
-                        String.class)) {
+        String nodeId = node.toString();
+        mapper.heartbeatNode(nodeId);
+        for (String id : mapper.listLoadableVersions()) {
             readers.computeIfAbsent(id, this::open);
-            db.update("INSERT INTO kb_ready VALUES(?,?) ON CONFLICT DO NOTHING", node, id);
+            mapper.markNodeReady(nodeId, id);
         }
     }
 
@@ -105,15 +98,11 @@ final class PublishedKnowledgeIndex {
     }
 
     List<Map<String, Object>> status() {
-        return db.queryForList(
-                """
-            SELECT version,state,completed,total,failures,error,model,created_at FROM kb_versions
-            JOIN kb_builds USING(version) ORDER BY created_at DESC LIMIT 100
-            """);
+        return mapper.listVersionStatuses();
     }
 
     String active() {
-        return db.queryForObject("SELECT version FROM kb_active_version", String.class);
+        return mapper.findActiveVersion();
     }
 
     private static ResponseStatusException unavailable() {
@@ -123,32 +112,16 @@ final class PublishedKnowledgeIndex {
     void activate(String id, String previous) {
         tx.executeWithoutResult(
                 s -> {
-                    String old =
-                            db.queryForObject(
-                                    "SELECT version FROM kb_active_version FOR UPDATE",
-                                    String.class);
+                    String old = mapper.lockActiveVersion();
                     if (!Objects.equals(old, previous))
                         throw new ResponseStatusException(HttpStatus.CONFLICT);
                     if (id.equals(old)) return;
                     if (!readers.containsKey(id)) throw unavailable();
                     builder.validate(id, builder.documents(id));
-                    if (db.update(
-                                    """
-                WITH live AS (SELECT node FROM kb_nodes WHERE expires>now())
-                INSERT INTO kb_publications(previous,version,participants)
-                SELECT ?,?,ARRAY(SELECT node FROM live) WHERE EXISTS(SELECT FROM live)
-                AND NOT EXISTS(SELECT node FROM live EXCEPT SELECT node FROM kb_ready WHERE version=?)
-                """,
-                                    old,
-                                    id,
-                                    id)
-                            != 1) throw unavailable();
-                    db.update("UPDATE kb_versions SET state='RETIRED' WHERE version=?", old);
-                    if (db.update(
-                                    "UPDATE kb_versions SET state='ACTIVE' WHERE version=? AND state IN ('READY','RETIRED')",
-                                    id)
-                            != 1) throw unavailable();
-                    db.update("UPDATE kb_active_version SET version=?", id);
+                    if (mapper.insertPublicationIfAllReady(old, id) != 1) throw unavailable();
+                    mapper.retireVersion(old);
+                    if (mapper.activateVersion(id) != 1) throw unavailable();
+                    mapper.updateActiveVersion(id);
                 });
     }
 
@@ -187,18 +160,13 @@ final class PublishedKnowledgeIndex {
             embeddingEnd = System.nanoTime();
             vectors =
                     HybridFaqRanking.rank(
-                            db.query(
-                                    """
-                    SELECT doc,1-(embedding <=> ?::vector) AS score FROM kb_chunks
-                    WHERE version=? ORDER BY score DESC,doc LIMIT ?
-                    """,
-                                    (row, index) ->
-                                            new FaqHit(
-                                                    reader.entries.get(row.getString(1)),
-                                                    row.getDouble(2)),
-                                    vector,
-                                    version,
-                                    TOP_K));
+                            mapper.searchVector(version, vector, TOP_K).stream()
+                                    .map(
+                                            row ->
+                                                    new FaqHit(
+                                                            reader.entries.get(row.getDoc()),
+                                                            row.getScore()))
+                                    .toList());
         } catch (RuntimeException unavailable) {
             // Keep lexical results and report degradation when vector search fails.
         }

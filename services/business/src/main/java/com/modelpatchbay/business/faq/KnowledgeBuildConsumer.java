@@ -1,6 +1,7 @@
 package com.modelpatchbay.business.faq;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.modelpatchbay.business.faq.persistence.KnowledgeMapper;
 import com.rabbitmq.client.*;
 
 import jakarta.annotation.PreDestroy;
@@ -9,7 +10,6 @@ import lombok.AllArgsConstructor;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -24,7 +24,7 @@ import java.util.Map;
 final class KnowledgeBuildConsumer {
     private final KnowledgeIndexBuilder builder;
     private final ObjectMapper json;
-    private final JdbcTemplate db;
+    private final KnowledgeMapper mapper;
     private final ConnectionFactory factory = new ConnectionFactory();
     private Connection connection;
     private Channel channel;
@@ -32,13 +32,13 @@ final class KnowledgeBuildConsumer {
     KnowledgeBuildConsumer(
             KnowledgeIndexBuilder builder,
             ObjectMapper json,
-            JdbcTemplate db,
+            KnowledgeMapper mapper,
             @Value("${EVAL_MQ_HOST:127.0.0.1}") String host,
             @Value("${EVAL_MQ_PORT:5673}") int port,
             @Value("${EVAL_PASSWORD}") String password) {
         this.builder = builder;
         this.json = json;
-        this.db = db;
+        this.mapper = mapper;
         factory.setHost(host);
         factory.setPort(port);
         factory.setUsername("patchbay");
@@ -83,15 +83,8 @@ final class KnowledgeBuildConsumer {
                     }
                     try {
                         if (event == null
-                                || !db.queryForObject(
-                                        """
-                    SELECT EXISTS(SELECT FROM outbox_events WHERE event_id=? AND kb_version=?
-                      AND generation=? AND routing_key='kb.build.requested')
-                    """,
-                                        Boolean.class,
-                                        event.event,
-                                        event.version,
-                                        event.generation)) {
+                                || !mapper.existsBuildOutboxEvent(
+                                        event.event, event.version, event.generation)) {
                             next.basicReject(number, false);
                             return;
                         }

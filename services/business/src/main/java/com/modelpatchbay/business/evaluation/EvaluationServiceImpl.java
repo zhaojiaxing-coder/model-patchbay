@@ -2,13 +2,13 @@ package com.modelpatchbay.business.evaluation;
 
 import com.modelpatchbay.business.evaluation.contract.EvaluationContract.CreateEvaluationRequest;
 import com.modelpatchbay.business.evaluation.contract.EvaluationContract.EvaluationView;
+import com.modelpatchbay.business.evaluation.persistence.EvaluationMapper;
 
 import io.opentelemetry.api.trace.Span;
 
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -25,7 +25,7 @@ import java.util.UUID;
 public class EvaluationServiceImpl implements EvaluationService {
     private final EvaluationCatalog catalog;
     private final EvaluationJobReader jobs;
-    private final JdbcTemplate jdbc;
+    private final EvaluationMapper evalMapper;
     private final ObjectMapper mapper;
 
     @Transactional
@@ -56,13 +56,7 @@ public class EvaluationServiceImpl implements EvaluationService {
         String payload = writeJson(event);
 
         int inserted =
-                jdbc.update(
-                        """
-                INSERT INTO evaluation_jobs(job_id, run_id, submission_key, job_type, request_fingerprint,
-                    frozen_config, status)
-                VALUES (?, ?, ?, ?, ?, ?::jsonb, 'QUEUED')
-                ON CONFLICT (submission_key) DO NOTHING
-                """,
+                evalMapper.insertJobIfAbsent(
                         jobId,
                         runId,
                         request.getIdempotencyKey(),
@@ -78,15 +72,8 @@ public class EvaluationServiceImpl implements EvaluationService {
             return jobs.view(existing);
         }
 
-        jdbc.update(
-                """
-                INSERT INTO outbox_events(event_id, job_id, generation, event_type, routing_key, payload)
-                VALUES (?, ?, 0, 'evaluation.requested', ?, ?::jsonb)
-                """,
-                eventId,
-                jobId,
-                "evaluation." + request.getType(),
-                payload);
+        evalMapper.insertRequestedOutboxEvent(
+                eventId, jobId, "evaluation." + request.getType(), payload);
         return jobs.findById(jobId);
     }
 
@@ -108,16 +95,7 @@ public class EvaluationServiceImpl implements EvaluationService {
     @Transactional
     @Override
     public EvaluationView cancel(String jobId) {
-
-        jdbc.update(
-                """
-                UPDATE evaluation_jobs
-                SET status = CASE WHEN status = 'QUEUED' OR status = 'RETRY_WAIT'
-                                  THEN 'CANCELLED' ELSE 'CANCEL_REQUESTED' END,
-                    next_attempt_at=NULL, updated_at = now()
-                WHERE job_id = ? AND status IN ('QUEUED','RETRY_WAIT','RUNNING')
-                """,
-                jobId);
+        evalMapper.cancelJob(jobId);
         return jobs.findById(jobId);
     }
 

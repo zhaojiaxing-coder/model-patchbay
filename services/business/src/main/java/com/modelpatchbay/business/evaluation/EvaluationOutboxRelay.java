@@ -1,5 +1,7 @@
 package com.modelpatchbay.business.evaluation;
 
+import com.modelpatchbay.business.evaluation.model.OutboxTakenEvent;
+import com.modelpatchbay.business.evaluation.persistence.EvaluationMapper;
 import com.rabbitmq.client.*;
 
 import jakarta.annotation.PreDestroy;
@@ -9,7 +11,6 @@ import lombok.ToString;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -25,18 +26,18 @@ public class EvaluationOutboxRelay {
     private static final String DLX = EXCHANGE + ".dlx";
     private static final String TASK_QUEUE = "evaluation.tasks.v1";
     private static final String DEAD_QUEUE = "evaluation.dead.v1";
-    private final JdbcTemplate jdbc;
+    private final EvaluationMapper evalMapper;
     private final TransactionTemplate tx;
     private final ConnectionFactory factory = new ConnectionFactory();
     private Connection connection;
 
     public EvaluationOutboxRelay(
-            JdbcTemplate jdbc,
+            EvaluationMapper evalMapper,
             TransactionTemplate tx,
             @Value("${EVAL_MQ_HOST:127.0.0.1}") String host,
             @Value("${EVAL_MQ_PORT:5673}") int port,
             @Value("${EVAL_PASSWORD}") String password) {
-        this.jdbc = jdbc;
+        this.evalMapper = evalMapper;
         this.tx = tx;
         factory.setHost(host);
         factory.setPort(port);
@@ -60,39 +61,21 @@ public class EvaluationOutboxRelay {
     }
 
     private Event take() {
+        OutboxTakenEvent taken = evalMapper.takeOutboxEvent();
+        if (taken == null) {
+            return null;
+        }
         Event event =
-                jdbc.query(
-                        """
-                WITH candidate AS (
-                    SELECT event_id FROM outbox_events WHERE published_at IS NULL
-                      AND suspended_at IS NULL AND available_at<=now()
-                      AND (lease_until IS NULL OR lease_until<now())
-                    ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED
-                )
-                UPDATE outbox_events e SET lease_until=now()+interval '30 seconds',
-                    publish_token=gen_random_uuid(),publish_attempts=publish_attempts+1
-                FROM candidate c WHERE e.event_id=c.event_id
-                RETURNING e.event_id,job_id,generation,routing_key,payload::text,publish_token,publish_attempts
-                """,
-                        rs ->
-                                rs.next()
-                                        ? new Event(
-                                                rs.getString(1),
-                                                rs.getString(2),
-                                                rs.getInt(3),
-                                                rs.getString(4),
-                                                rs.getString(5).getBytes(StandardCharsets.UTF_8),
-                                                rs.getString(6),
-                                                rs.getInt(7))
-                                        : null);
-        if (event != null && "evaluation.retry".equals(event.getRoutingKey())) {
-            jdbc.update(
-                    """
-                    UPDATE evaluation_jobs SET status='QUEUED',updated_at=now(),next_attempt_at=NULL
-                    WHERE job_id=? AND generation=? AND status='RETRY_WAIT' AND next_attempt_at<=now()
-                    """,
-                    event.getJob(),
-                    event.getGeneration());
+                new Event(
+                        taken.getEventId(),
+                        taken.getJobId(),
+                        taken.getGeneration(),
+                        taken.getRoutingKey(),
+                        taken.getPayloadText().getBytes(StandardCharsets.UTF_8),
+                        taken.getPublishToken(),
+                        taken.getPublishAttempts());
+        if ("evaluation.retry".equals(event.getRoutingKey())) {
+            evalMapper.promoteRetryJobToQueued(event.getJob(), event.getGeneration());
         }
         return event;
     }
@@ -106,13 +89,7 @@ public class EvaluationOutboxRelay {
                 send(event);
             } catch (Exception failure) {
                 String reason = failure.getClass().getSimpleName();
-                jdbc.update(
-                        """
-                        UPDATE outbox_events SET lease_until=NULL,publish_token=NULL,last_error=?,
-                        available_at=now()+? * interval '1 second',
-                        suspended_at=CASE WHEN publish_attempts>=10 THEN now() END
-                        WHERE event_id=? AND publish_token::text=?
-                        """,
+                evalMapper.failOutboxPublish(
                         reason,
                         Math.min(60, 1 << Math.min(6, event.getAttempts())),
                         event.getId(),
@@ -126,13 +103,7 @@ public class EvaluationOutboxRelay {
                                 event.getAttempts() >= 10);
                 return;
             }
-            jdbc.update(
-                    """
-                    UPDATE outbox_events SET published_at=now(),lease_until=NULL,
-                    publish_token=NULL,last_error=NULL WHERE event_id=? AND publish_token::text=?
-                    """,
-                    event.getId(),
-                    event.getToken());
+            evalMapper.markOutboxPublished(event.getId(), event.getToken());
         }
     }
 

@@ -2,10 +2,10 @@ package com.modelpatchbay.business.evaluation;
 
 import com.modelpatchbay.business.evaluation.EvaluationLeaseService.Observation;
 import com.modelpatchbay.business.evaluation.EvaluationLeaseService.Summary;
+import com.modelpatchbay.business.evaluation.persistence.EvaluationMapper;
 
 import lombok.RequiredArgsConstructor;
 
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import tools.jackson.databind.ObjectMapper;
@@ -16,7 +16,7 @@ import java.util.*;
 @Component
 @RequiredArgsConstructor
 final class EvaluationResultWriter {
-    private final JdbcTemplate db;
+    private final EvaluationMapper evalMapper;
     private final ObjectMapper json;
 
     private enum QualityGate {
@@ -31,26 +31,9 @@ final class EvaluationResultWriter {
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     void recordProgress(String id, Observation row) {
-        db.update(
-                """
-                INSERT INTO evaluation_results(job_id,conversation_id,turn_id,observation)
-                VALUES (?,?,?,?::jsonb)
-                ON CONFLICT(job_id,conversation_id,turn_id) DO UPDATE
-                SET observation=evaluation_results.observation ||
-                  jsonb_build_object('replayMs', excluded.observation->'replayMs')
-                """,
-                id,
-                row.getConversation(),
-                row.getTurn(),
-                json.writeValueAsString(row));
-        db.update(
-                """
-                UPDATE evaluation_jobs SET progress=jsonb_build_object('turns',
-                    (SELECT count(*) FROM evaluation_results WHERE job_id=?)), updated_at=now()
-                WHERE job_id=?
-                """,
-                id,
-                id);
+        evalMapper.upsertEvaluationResult(
+                id, row.getConversation(), row.getTurn(), json.writeValueAsString(row));
+        evalMapper.updateJobProgress(id);
     }
 
     boolean saveReport(String id, Summary report) {
@@ -59,23 +42,8 @@ final class EvaluationResultWriter {
                 || report.getConfusion() == null
                 || !QUALITY_GATES.contains(report.getQualityGate())) return false;
         int inserted =
-                db.update(
-                        """
-                INSERT INTO evaluation_reports(job_id,schema_version,report)
-                SELECT ?,1,?::jsonb || jsonb_build_object('schema_version',1,'run_id',j.run_id,
-                    'observations',jsonb_agg(observation ORDER BY conversation_id,turn_id),
-                    'cost_complete',count(observation->>'micros')=count(*),
-                    'known_micros',sum((observation->>'micros')::bigint),
-                    'unknown_turns',count(*)-count(observation->>'micros'),
-                    'latency_p95_ms',percentile_disc(0.95) WITHIN GROUP
-                        (ORDER BY (observation->>'latency')::integer))
-                FROM evaluation_results r JOIN evaluation_jobs j USING(job_id)
-                WHERE job_id=? GROUP BY j.run_id HAVING count(*)=?
-                """,
-                        id,
-                        json.writeValueAsString(report),
-                        id,
-                        report.getTurnCount());
+                evalMapper.insertEvaluationReport(
+                        id, json.writeValueAsString(report), report.getTurnCount());
         return inserted == 1;
     }
 }

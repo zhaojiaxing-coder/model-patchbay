@@ -1,12 +1,13 @@
 package com.modelpatchbay.business.evaluation;
 
 import com.modelpatchbay.business.evaluation.contract.EvaluationContract.EvaluationView;
+import com.modelpatchbay.business.evaluation.model.EvaluationJobRecord;
+import com.modelpatchbay.business.evaluation.persistence.EvaluationMapper;
 
 import lombok.RequiredArgsConstructor;
 import lombok.Value;
 
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -24,67 +25,55 @@ import java.util.TreeMap;
 @Component
 @RequiredArgsConstructor
 final class EvaluationJobReader {
-    private final JdbcTemplate jdbc;
+    private final EvaluationMapper evalMapper;
     private final ObjectMapper mapper;
 
     List<EvaluationView> recent() {
-        return jdbc.query(
-                "SELECT * FROM evaluation_jobs ORDER BY created_at DESC LIMIT 50",
-                (rs, i) -> view(row(rs)));
+        return evalMapper.listRecentJobs().stream().map(r -> view(row(r))).toList();
     }
 
     Map<String, Object> report(String jobId) {
         findById(jobId);
-        return jdbc.query(
-                "SELECT report FROM evaluation_reports WHERE job_id = ?",
-                rs -> {
-                    if (!rs.next())
-                        throw new ResponseStatusException(
-                                HttpStatus.NOT_FOUND, "report not available");
-                    return readMap(rs.getString(1));
-                },
-                jobId);
+        String json = evalMapper.findReportJson(jobId);
+        if (json == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "report not available");
+        }
+        return readMap(json);
     }
 
     EvaluationRow findBySubmissionKey(String key) {
-        return jdbc.query(
-                "SELECT * FROM evaluation_jobs WHERE submission_key = ?",
-                rs -> {
-                    if (!rs.next()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-                    return row(rs);
-                },
-                key);
+        EvaluationJobRecord record = evalMapper.findJobBySubmissionKey(key);
+        if (record == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        return row(record);
     }
 
     EvaluationView findById(String id) {
-        return jdbc.query(
-                "SELECT * FROM evaluation_jobs WHERE job_id = ?",
-                rs -> {
-                    if (!rs.next())
-                        throw new ResponseStatusException(
-                                HttpStatus.NOT_FOUND, "evaluation not found");
-                    return view(row(rs));
-                },
-                id);
+        EvaluationJobRecord record = evalMapper.findJobById(id);
+        if (record == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "evaluation not found");
+        }
+        return view(row(record));
     }
 
-    private EvaluationRow row(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private EvaluationRow row(EvaluationJobRecord record) {
         return new EvaluationRow(
-                rs.getString("job_id"),
-                rs.getString("run_id"),
-                rs.getString("job_type"),
-                rs.getString("request_fingerprint"),
-                rs.getString("status"),
-                readMap(rs.getString("progress")),
-                rs.getInt("retry_count"),
-                rs.getObject("next_attempt_at", OffsetDateTime.class),
-                rs.getString("last_error_code"),
-                rs.getString("last_error_message"),
-                rs.getObject("created_at", OffsetDateTime.class),
-                rs.getObject("updated_at", OffsetDateTime.class),
-                rs.getInt("claim_no"),
-                rs.getString("request_id"),
-                readMap(rs.getString("frozen_config")));
+                record.getJobId(),
+                record.getRunId(),
+                record.getJobType(),
+                record.getRequestFingerprint(),
+                record.getStatus(),
+                readMap(record.getProgress()),
+                record.getRetryCount(),
+                record.getNextAttemptAt(),
+                record.getLastErrorCode(),
+                record.getLastErrorMessage(),
+                record.getCreatedAt(),
+                record.getUpdatedAt(),
+                record.getClaimNo(),
+                record.getRequestId(),
+                readMap(record.getFrozenConfig()));
     }
 
     EvaluationView view(EvaluationRow row) {
