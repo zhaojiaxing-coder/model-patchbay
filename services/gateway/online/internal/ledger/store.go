@@ -7,12 +7,26 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"modelpatchbay/gateway/internal/ledger/internal/db"
 )
+
+const (
+	defaultPoolMaxConns    = 10
+	schemaLockID           = int64(-781041122)
+	ownerHeartbeatInterval = 2 * time.Second
+	ownerPingTimeout       = time.Second
+)
+
+var ErrOwnerLost = errors.New("ledger owner lock lost")
 
 //go:embed schema.sql
 var schema string
@@ -20,38 +34,67 @@ var schema string
 type Store struct {
 	Observe func(string, string, time.Time)
 	pool    *pgxpool.Pool
+	queries *db.Queries
 	owner   *pgx.Conn
 	ownerID int64
-	mu      sync.Mutex
+
+	alive    atomic.Bool
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	doneCh   chan struct{}
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse ledger dsn: %w", err)
 	}
-	cfg.MaxConns = 10
+	cfg.MaxConns = defaultPoolMaxConns
+
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create ledger pool: %w", err)
 	}
+
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		pool.Close()
-		return nil, err
+		return nil, fmt.Errorf("connect ledger owner: %w", err)
 	}
+
 	var b [8]byte
-	rand.Read(b[:])
-	s := &Store{pool: pool, owner: conn, ownerID: int64(binary.BigEndian.Uint64(b[:]) >> 1)}
-	var ok bool
-	if err = conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", s.ownerID).Scan(&ok); err != nil || !ok {
+	_, _ = rand.Read(b[:])
+	// pg_try_advisory_lock takes a signed 64-bit integer; mask to positive 63-bit ID.
+	ownerID := int64(binary.BigEndian.Uint64(b[:]) >> 1)
+
+	s := &Store{
+		pool:    pool,
+		queries: db.New(pool),
+		owner:   conn,
+		ownerID: ownerID,
+		stopCh:  make(chan struct{}),
+		doneCh:  make(chan struct{}),
+	}
+
+	ok, err := db.New(conn).TryAdvisoryLock(ctx, s.ownerID)
+	if err != nil || !ok {
+		close(s.doneCh)
 		s.Close()
+		if err != nil {
+			return nil, fmt.Errorf("acquire owner lock: %w", err)
+		}
 		return nil, errors.New("owner lock unavailable")
 	}
+
+	s.alive.Store(true)
+	go s.heartbeat()
+
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, e := tx.Exec(ctx, "select pg_advisory_xact_lock(-781041122)"); e != nil {
-			return e
+		q := s.queries.WithTx(tx)
+		if e := q.AdvisoryXactLock(ctx, schemaLockID); e != nil {
+			return fmt.Errorf("acquire schema lock: %w", e)
 		}
+
 		// Even ALTER ... IF NOT EXISTS acquires ACCESS EXCLUSIVE. Avoid taking
 		// it at every startup, especially when another instance is settling.
 		var current bool
@@ -60,16 +103,17 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
  and (select count(*) from pg_attribute where not attisdropped and
  ((attrelid=to_regclass('budgets') and attname='eval_input_hash') or
  (attrelid=to_regclass('attempts') and attname in ('owner_id','overage_micros'))))=3`).Scan(&current); e != nil {
-			return e
+			return fmt.Errorf("check schema state: %w", e)
 		}
 		if !current {
 			if _, e := tx.Exec(ctx, schema); e != nil {
-				return e
+				return fmt.Errorf("apply schema: %w", e)
 			}
 		}
-		_, e := tx.Exec(ctx, `delete from idempotency_keys k where status='in_progress' and not exists
- (select 1 from attempts a where a.request_id=k.request_id and a.scope=k.scope and a.status<>'RELEASED')`)
-		return e
+		if e := q.CleanupOrphanIdempotencyKeys(ctx); e != nil {
+			return fmt.Errorf("cleanup orphan idempotency keys: %w", e)
+		}
+		return nil
 	})
 	if err == nil {
 		err = s.Recover(ctx)
@@ -81,40 +125,59 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) heartbeat() {
+	defer close(s.doneCh)
+	ticker := time.NewTicker(ownerHeartbeatInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(context.Background(), ownerPingTimeout)
+			err := s.owner.Ping(pingCtx)
+			cancel()
+			if err != nil {
+				s.alive.Store(false)
+				return
+			}
+		}
+	}
+}
+
 func (s *Store) Close() {
+	s.alive.Store(false)
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
+	<-s.doneCh
+
 	s.pool.Close()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), ownerPingTimeout)
 	defer cancel()
 	if !s.owner.IsClosed() {
-		_, _ = s.owner.Exec(ctx, "select pg_advisory_unlock($1)", s.ownerID)
+		_ = db.New(s.owner).AdvisoryUnlock(ctx, s.ownerID)
+		_ = s.owner.Close(ctx)
 	}
-	s.owner.Close(ctx)
 }
 
-func (s *Store) alive(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.owner.Ping(ctx)
+func (s *Store) checkAlive() error {
+	if !s.alive.Load() {
+		return ErrOwnerLost
+	}
+	return nil
 }
 
+// Recover marks orphaned RESERVED attempts as UNKNOWN.
 // A shared transaction lock conflicts with the live owner's exclusive session lock.
 func (s *Store) Recover(ctx context.Context) error {
-	rows, err := s.pool.Query(ctx, `select scope,request_id,attempt_no from attempts
- where status='RESERVED' and (owner_id is null or pg_try_advisory_xact_lock_shared(owner_id))`)
+	rows, err := s.queries.ListLostAttempts(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("list lost attempts: %w", err)
 	}
-	lost, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Attempt, error) {
-		var p Attempt
-		e := row.Scan(&p.Scope, &p.ID, &p.No)
-		return p, e
-	})
-	if err != nil {
-		return err
-	}
-	for _, p := range lost {
+	for _, r := range rows {
+		p := Attempt{Scope: r.Scope, ID: r.RequestID, No: int(r.AttemptNo)}
 		if e := s.Finish(ctx, p, Unknown, 0, "", nil); e != nil {
 			return e
 		}
@@ -126,17 +189,30 @@ func (s *Store) Budget(ctx context.Context, scope, currency string, limit int64,
 	if scope == "" || limit < 0 {
 		return ErrBudget
 	}
-	_, e := s.pool.Exec(ctx, `insert into budgets(scope,currency,limit_micros,updated_at,eval_input_hash)
- values($1,$2,$3,now(),nullif($4,'')) on conflict do nothing`, scope, currency, limit, hash)
-	if e != nil || hash == "" {
-		return e
+	if err := s.queries.InsertBudgetIfAbsent(ctx, db.InsertBudgetIfAbsentParams{
+		Scope:         scope,
+		Currency:      currency,
+		LimitMicros:   limit,
+		EvalInputHash: hash,
+	}); err != nil {
+		return fmt.Errorf("insert budget: %w", err)
 	}
-	var ok bool
-	e = s.pool.QueryRow(ctx, "select exists(select from budgets where scope=$1 and eval_input_hash=$2 and currency=$3 and limit_micros=$4)", scope, hash, currency, limit).Scan(&ok)
-	if e == nil && !ok {
+	if hash == "" {
+		return nil
+	}
+	ok, err := s.queries.CheckBudgetMatchesInput(ctx, db.CheckBudgetMatchesInputParams{
+		Scope:         scope,
+		EvalInputHash: pgtype.Text{String: hash, Valid: true},
+		Currency:      currency,
+		LimitMicros:   limit,
+	})
+	if err != nil {
+		return fmt.Errorf("verify budget input hash: %w", err)
+	}
+	if !ok {
 		return errors.New("evaluation input changed, use a new run ID")
 	}
-	return e
+	return nil
 }
 
 type Balance struct {
@@ -145,16 +221,18 @@ type Balance struct {
 }
 
 func (s *Store) Balance(ctx context.Context, scope string) (Balance, error) {
-	var b Balance
-	e := s.pool.QueryRow(ctx, "select currency,limit_micros,reserved_micros,spent_micros from budgets where scope=$1", scope).Scan(&b.Currency, &b.Limit, &b.Reserved, &b.Spent)
-	return b, e
+	row, err := s.queries.GetBalance(ctx, scope)
+	if err != nil {
+		return Balance{}, err
+	}
+	return Balance{
+		Currency: row.Currency,
+		Limit:    row.LimitMicros,
+		Reserved: row.ReservedMicros,
+		Spent:    row.SpentMicros,
+	}, nil
 }
 
 func (s *Store) Trace(ctx context.Context, id string) ([]byte, error) {
-	var data []byte
-	err := s.pool.QueryRow(ctx, `select (to_jsonb(t)-'total_cost_micros') ||
- jsonb_build_object('total_cost',total_cost_micros/1000000.0,'attempts',
- coalesce((select jsonb_agg(to_jsonb(a)-'scope'-'owner_id'-'request_id'-'currency' order by attempt_no)
- from attempts a where a.request_id=t.request_id),'[]')) from request_traces t where request_id=$1`, id).Scan(&data)
-	return data, err
+	return s.queries.GetTraceJSON(ctx, id)
 }

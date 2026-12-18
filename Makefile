@@ -21,7 +21,7 @@ GO_IMAGE ?= golang:1.26-bookworm
 GOPROXY ?= https://proxy.golang.org,direct
 GATEWAY_COMPOSE = GATEWAY_IMAGE=$(GATEWAY_IMAGE) $(COMPOSE) -f docker-compose.gateway.yml
 
-.PHONY: gateway-image gateway-eval gateway-stop gateway-reference gateway-go-test gateway-go-unit
+.PHONY: gateway-image gateway-eval gateway-stop gateway-reference gateway-go-test gateway-go-test-local gateway-go-unit
 
 gateway-image:
 	docker build --build-arg GO_IMAGE=$(GO_IMAGE) --build-arg GOPROXY=$(GOPROXY) -t $(GATEWAY_IMAGE) services/gateway/online
@@ -35,6 +35,10 @@ gateway-eval: gateway-image
 
 gateway-stop:
 	$(GATEWAY_COMPOSE) --profile eval down
+
+gateway-go-test-local:
+	./scripts/dev-postgres.sh start
+	cd services/gateway/online && GATEWAY_TEST_DATABASE_URL="$${GATEWAY_TEST_DATABASE_URL:-postgresql://zhao@127.0.0.1:55432/model_patchbay}" sh -ec 'go vet ./... && go test -race ./...'
 
 gateway-go-unit:
 	docker run --rm --network none -v "$(CURDIR)/services/gateway/online:/src:ro" -w /src \

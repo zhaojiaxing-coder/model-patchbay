@@ -595,7 +595,7 @@ func TestStreamConcurrentBarrierInvariants(t *testing.T) {
 	}
 }
 
-func attemptStatus(t *testing.T, store *ledger.Store, id string, no int) (string, bool) {
+func attemptStatus(t *testing.T, store LedgerStore, id string, no int) (string, bool) {
 	t.Helper()
 	raw, err := store.Trace(t.Context(), id)
 	if err != nil {

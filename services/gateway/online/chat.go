@@ -58,7 +58,17 @@ func (g *gateway) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, e)
 		return
 	}
-	p := ledger.Attempt{ID: "req_" + rand.Text(), No: 1, Scope: q.Meta.Scope, Currency: g.currency, Session: traceText(q.Meta.Session), Prompt: traceText(q.Meta.Prompt), Task: traceText(q.Meta.Task), Start: time.Now()}
+	p := ledger.Attempt{
+		ID:           "req_" + rand.Text(),
+		No:           1,
+		Scope:        q.Meta.Scope,
+		Currency:     g.currency,
+		Session:      traceText(q.Meta.Session),
+		Prompt:       traceText(q.Meta.Prompt),
+		Task:         traceText(q.Meta.Task),
+		PriceVersion: g.priceVersion,
+		Start:        time.Now(),
+	}
 	if hasCard(q.Messages) {
 		p.Reason = "guardrail_payment_card"
 		if g.store.Reject(r.Context(), p, p.Reason) == nil {

@@ -12,11 +12,16 @@ type Totals struct {
 }
 
 func (s *Store) Totals(ctx context.Context, scopes []string) (Totals, error) {
-	var v Totals
-	e := s.pool.QueryRow(ctx, `select coalesce(sum(settled_micros),0)::bigint,
- coalesce(sum(overage_micros),0)::bigint,count(*) filter(where status='UNKNOWN'),count(*),
- (select coalesce(sum(reserved_micros),0)::bigint from budgets where $1::text[] is null or scope=any($1)),
- coalesce(extract(epoch from now()-min(created_at) filter(where status='UNKNOWN')),0)::float8
- from attempts where $1::text[] is null or scope=any($1)`, scopes).Scan(&v.Actual, &v.Overage, &v.Unknown, &v.Attempts, &v.Reserved, &v.Oldest)
-	return v, e
+	row, err := s.queries.GetTotals(ctx, scopes)
+	if err != nil {
+		return Totals{}, err
+	}
+	return Totals{
+		Actual:   row.Actual,
+		Overage:  row.Overage,
+		Unknown:  row.Unknown,
+		Attempts: row.Attempts,
+		Reserved: row.Reserved,
+		Oldest:   row.Oldest,
+	}, nil
 }
